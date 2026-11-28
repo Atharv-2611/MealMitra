@@ -13,12 +13,21 @@ import {
   UtensilsCrossed,
   ShieldCheck,
   Building2,
-  ExternalLink
+  ExternalLink,
+  CheckCircle2,
+  AlertCircle,
+  Key
 } from 'lucide-react';
 
 export const BrowseFoodPage = () => {
   const { user } = useAuth();
-  const { donations, claimDonation } = useDonations();
+  const {
+    donations,
+    claimDonation,
+    getPickupPin,
+    refreshDonations,
+    actionLoading
+  } = useDonations();
   const navigate = useNavigate();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -28,9 +37,19 @@ export const BrowseFoodPage = () => {
   const [pickupNotes, setPickupNotes] = useState('');
   const [estimatedArrival, setEstimatedArrival] = useState('30 minutes');
   const [isClaiming, setIsClaiming] = useState(false);
+  const [claimError, setClaimError] = useState('');
+  const [claimSuccessData, setClaimSuccessData] = useState(null);
+  const [retrievingPinId, setRetrievingPinId] = useState(null);
 
-  // Available food donations
+  // Available food donations (excludes claimed/picked_up/cancelled)
   const availableItems = donations.filter((d) => d.status === 'available');
+
+  // Active claims belonging to this shelter (for PIN retrieval & tracking)
+  const myClaimedBatches = donations.filter((d) => {
+    if (d.status !== 'claimed') return false;
+    const shelterId = user?.id || (user?.isDemo ? 'user-shel-202' : null);
+    return shelterId && d.claimedBy?.shelterId === shelterId;
+  });
 
   const filteredItems = availableItems.filter((item) => {
     const matchesSearch =
@@ -46,16 +65,90 @@ export const BrowseFoodPage = () => {
     return matchesSearch && matchesCategory && matchesVeg;
   });
 
-  const handleConfirmClaim = () => {
-    if (!claimModalDonation) return;
-    setIsClaiming(true);
+  const handleOpenClaimModal = (item) => {
+    if (!user) {
+      navigate('/login', { state: { returnTo: '/shelter/browse' } });
+      return;
+    }
+    setClaimError('');
+    setClaimModalDonation(item);
+  };
 
-    setTimeout(() => {
-      claimDonation(claimModalDonation.id, user, pickupNotes);
-      setIsClaiming(false);
+  const handleConfirmClaim = async () => {
+    if (!claimModalDonation || isClaiming || actionLoading) return;
+    setIsClaiming(true);
+    setClaimError('');
+
+    try {
+      // Connect claim action to context with actual supported arguments
+      const result = await claimDonation(
+        claimModalDonation.id,
+        user,
+        pickupNotes.trim(),
+        estimatedArrival
+      );
+
+      if (!result) return;
+
+      // Extract plaintext PIN returned by backend claim endpoint or fetch via getPickupPin
+      let pin = result.pickupPin;
+      if (!pin) {
+        try {
+          pin = await getPickupPin(claimModalDonation.id);
+        } catch {
+          pin = null;
+        }
+      }
+
+      // Display the PIN and confirmed claim details in success modal
+      setClaimSuccessData({
+        donation: { ...claimModalDonation, ...result },
+        pin: pin || 'N/A'
+      });
+
+      // Clear claim modal form state
       setClaimModalDonation(null);
-      navigate('/shelter/requests');
-    }, 450);
+      setPickupNotes('');
+      setEstimatedArrival('30 minutes');
+    } catch (err) {
+      console.error('[BrowseFoodPage] Claim error:', err);
+      let errorMsg = 'Failed to reserve food batch. Please try again.';
+      if (err.response?.status === 409) {
+        errorMsg = 'This donation has already been claimed by another shelter or has expired.';
+        // Refresh feed so user sees updated available listings
+        refreshDonations().catch(() => {});
+      } else if (err.response?.status === 401) {
+        errorMsg = 'Authentication required. Please log in with your shelter account.';
+      } else if (err.response?.status === 403) {
+        errorMsg = 'Only registered shelter accounts can reserve food donations.';
+      } else if (err.response?.status === 429) {
+        errorMsg = 'Too many attempts. Please wait a few moments before trying again.';
+      } else if (err.response?.data?.detail) {
+        const detail = err.response.data.detail;
+        errorMsg = typeof detail === 'string' ? detail : JSON.stringify(detail);
+      } else if (err.message) {
+        errorMsg = err.message;
+      }
+      setClaimError(errorMsg);
+    } finally {
+      setIsClaiming(false);
+    }
+  };
+
+  // Re-retrieve PIN on demand / after page refresh
+  const handleRetrievePin = async (donation) => {
+    setRetrievingPinId(donation.id);
+    try {
+      const pin = await getPickupPin(donation.id);
+      setClaimSuccessData({
+        donation,
+        pin: pin || 'N/A'
+      });
+    } catch (err) {
+      console.error('[BrowseFoodPage] Could not retrieve PIN:', err);
+    } finally {
+      setRetrievingPinId(null);
+    }
   };
 
   return (
@@ -78,6 +171,53 @@ export const BrowseFoodPage = () => {
         </div>
       </div>
 
+      {/* Active Claims Banner (Allows retrieving PIN again after refresh) */}
+      {myClaimedBatches.length > 0 && (
+        <div className="p-4 sm:p-5 rounded-xl bg-[#eef2ff] border border-[#c7d2fe] space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#533afd] animate-pulse"></span>
+              <h2 className="text-xs sm:text-sm font-semibold text-[#0d253d] uppercase tracking-wider">
+                My Active Food Reservations ({myClaimedBatches.length})
+              </h2>
+            </div>
+            <span className="text-xs text-[#533afd] font-medium">
+              Pick up before scheduled expiry
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+            {myClaimedBatches.map((batch) => (
+              <div
+                key={`active-${batch.id}`}
+                className="bg-white p-3.5 rounded-lg border border-[#e0e7ff] flex items-center justify-between gap-3 shadow-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <h4 className="text-xs sm:text-sm font-medium text-[#0d253d] truncate">
+                    {batch.foodName}
+                  </h4>
+                  <p className="text-[11px] text-[#64748d] truncate mt-0.5">
+                    {batch.restaurantName} • {batch.quantity} {batch.unit}
+                  </p>
+                  <p className="text-[11px] text-rose-600 font-medium tnum mt-0.5">
+                    Expires: {new Date(batch.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </p>
+                </div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={retrievingPinId === batch.id}
+                  onClick={() => handleRetrievePin(batch)}
+                  className="shrink-0 text-xs"
+                >
+                  {retrievingPinId === batch.id ? 'Loading...' : 'View Pickup PIN'}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Search & Filtering Bar */}
       <div className="bg-white border border-[#e3e8ee] rounded-xl p-4 sm:p-5 shadow-stripe-1 space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
@@ -88,6 +228,7 @@ export const BrowseFoodPage = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              data-testid="browse-search-input"
               placeholder="Search by dish name, restaurant or area (e.g. Lower Parel, Biryani, Bread)..."
               className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md pl-10 pr-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] transition-all"
             />
@@ -116,10 +257,11 @@ export const BrowseFoodPage = () => {
             <button
               key={cat}
               onClick={() => setSelectedCategory(cat)}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${selectedCategory === cat
+              className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
+                selectedCategory === cat
                   ? 'bg-[#533afd] text-white shadow-xs'
                   : 'bg-[#f6f9fc] text-[#64748d] hover:text-[#0d253d] hover:bg-[#eef0ff]'
-                }`}
+              }`}
             >
               {cat}
             </button>
@@ -203,7 +345,8 @@ export const BrowseFoodPage = () => {
                   size="sm"
                   className="w-full"
                   spark
-                  onClick={() => setClaimModalDonation(item)}
+                  data-testid="claim-donation-btn"
+                  onClick={() => handleOpenClaimModal(item)}
                 >
                   Claim Donation Batch
                 </Button>
@@ -216,12 +359,24 @@ export const BrowseFoodPage = () => {
       {/* Claim Confirmation Modal */}
       <Modal
         isOpen={Boolean(claimModalDonation)}
-        onClose={() => setClaimModalDonation(null)}
+        onClose={() => {
+          if (!isClaiming) {
+            setClaimModalDonation(null);
+            setClaimError('');
+          }
+        }}
         title="Confirm Surplus Food Reservation"
         subtitle={`Reserving: ${claimModalDonation?.foodName} (${claimModalDonation?.quantity} ${claimModalDonation?.unit})`}
       >
         {claimModalDonation && (
           <div className="space-y-4 text-xs sm:text-sm">
+            {claimError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{claimError}</span>
+              </div>
+            )}
+
             <div className="p-3.5 bg-[#f6f9fc] rounded-lg border border-[#e3e8ee] space-y-1.5">
               <p className="text-xs text-[#64748d]">
                 Donor Kitchen: <strong className="text-[#0d253d]">{claimModalDonation.restaurantName}</strong>
@@ -346,6 +501,7 @@ export const BrowseFoodPage = () => {
               <Button
                 variant="subtle"
                 size="sm"
+                disabled={isClaiming}
                 onClick={() => setClaimModalDonation(null)}
               >
                 Cancel
@@ -353,11 +509,101 @@ export const BrowseFoodPage = () => {
               <Button
                 variant="primary"
                 size="sm"
-                disabled={isClaiming}
+                disabled={isClaiming || actionLoading}
                 onClick={handleConfirmClaim}
+                data-testid="claim-confirm-submit"
                 spark
               >
-                {isClaiming ? 'Reserving...' : 'Confirm Claim & Notify Kitchen'}
+                {isClaiming || actionLoading ? 'Reserving...' : 'Confirm Claim & Notify Kitchen'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Claim Success & Pickup PIN Modal */}
+      <Modal
+        isOpen={Boolean(claimSuccessData)}
+        onClose={() => setClaimSuccessData(null)}
+        title="Reservation Confirmed!"
+        subtitle="One-Time Pickup Verification Code"
+      >
+        {claimSuccessData && (
+          <div className="space-y-4 text-xs sm:text-sm">
+            <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="font-semibold text-emerald-900 text-xs sm:text-sm">
+                  Batch Reserved for {claimSuccessData.donation.foodName}
+                </h4>
+                <p className="text-emerald-800 text-xs mt-0.5 leading-relaxed">
+                  Your reservation is confirmed. Kitchen staff has been notified of your estimated arrival.
+                </p>
+              </div>
+            </div>
+
+            {/* Verification Code Box */}
+            <div className="p-5 bg-[#f6f9fc] border border-[#e3e8ee] rounded-xl text-center space-y-1.5 shadow-xs">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748d]">
+                Pickup Verification Code (PIN)
+              </span>
+              <div
+                data-testid="pickup-pin-display"
+                className="text-3xl sm:text-4xl font-mono font-bold tracking-widest text-[#533afd] py-1 select-all"
+              >
+                {claimSuccessData.pin}
+              </div>
+              <p className="text-[11px] text-[#64748d] max-w-sm mx-auto">
+                Present this 4-digit code to the kitchen dispatch team at pickup to verify handoff.
+              </p>
+            </div>
+
+            {/* Pickup Location Details */}
+            <div className="p-3.5 bg-white border border-[#e3e8ee] rounded-xl space-y-2 text-xs">
+              <div className="flex justify-between text-[#64748d]">
+                <span>Donor Kitchen:</span>
+                <span className="font-medium text-[#0d253d]">{claimSuccessData.donation.restaurantName}</span>
+              </div>
+              <div className="flex justify-between text-[#64748d]">
+                <span>Quantity:</span>
+                <span className="font-medium text-[#0d253d]">{claimSuccessData.donation.quantity} {claimSuccessData.donation.unit}</span>
+              </div>
+              <div className="flex justify-between text-[#64748d]">
+                <span>Pickup Address:</span>
+                <span className="font-medium text-[#0d253d] text-right max-w-xs">{claimSuccessData.donation.pickupAddress}</span>
+              </div>
+              <div className="flex justify-between text-rose-600 font-medium">
+                <span>Must Collect Before:</span>
+                <span className="tnum">
+                  {new Date(claimSuccessData.donation.expiresAt).toLocaleString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    month: 'short',
+                    day: 'numeric'
+                  })}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#e3e8ee]">
+              <Button
+                variant="subtle"
+                size="sm"
+                data-testid="claim-modal-close"
+                onClick={() => setClaimSuccessData(null)}
+              >
+                Close & Browse More
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setClaimSuccessData(null);
+                  navigate('/shelter/requests');
+                }}
+                spark
+              >
+                Go to My Requests
               </Button>
             </div>
           </div>

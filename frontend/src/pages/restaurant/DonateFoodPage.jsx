@@ -4,19 +4,19 @@ import { useAuth } from '../../context/AuthContext';
 import { useDonations } from '../../context/DonationContext';
 import { Button } from '../../components/common/Button';
 import { LocationPickerMap } from '../../components/common/LocationPickerMap';
-import { publishDonation } from '../../services/api';
 import {
   ArrowLeft,
   AlertCircle,
   AlertTriangle,
   MapPin,
   ArrowRight,
-  ShieldCheck
+  ShieldCheck,
+  CheckCircle2
 } from 'lucide-react';
 
 export const DonateFoodPage = () => {
   const { user } = useAuth();
-  const { addDonation } = useDonations();
+  const { addDonation, actionLoading } = useDonations();
   const navigate = useNavigate();
 
   // Validate that the authenticated restaurant has configured address and coordinates in their profile
@@ -40,6 +40,12 @@ export const DonateFoodPage = () => {
       }
     : null;
 
+  const toDatetimeLocal = (date = new Date()) => {
+    const d = date instanceof Date ? date : new Date(date);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
   const [formData, setFormData] = useState({
     foodName: '',
     category: 'Cooked Meals',
@@ -47,13 +53,14 @@ export const DonateFoodPage = () => {
     quantity: '',
     unit: 'meals',
     description: '',
-    preparedAt: new Date().toISOString().slice(0, 16),
-    expiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 16),
+    preparedAt: toDatetimeLocal(new Date()),
+    expiresAt: toDatetimeLocal(new Date(Date.now() + 8 * 3600 * 1000)),
     pickupInstructions: 'Report to kitchen dispatch dock Gate 2.',
     freshnessDeclaration: false
   });
 
   const [error, setError] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleChange = (e) => {
@@ -67,6 +74,12 @@ export const DonateFoodPage = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setSuccessMessage('');
+
+    // Block submission if already submitting or action in progress
+    if (isSubmitting || actionLoading) {
+      return;
+    }
 
     // Block submission if restaurant pickup location is missing
     if (!hasConfiguredLocation) {
@@ -76,18 +89,43 @@ export const DonateFoodPage = () => {
       return;
     }
 
-    if (!formData.foodName.trim()) {
-      setError('Food name is required.');
+    if (!formData.foodName.trim() || formData.foodName.trim().length < 2) {
+      setError('Food item name must be at least 2 characters.');
       return;
     }
 
-    if (!formData.quantity || Number(formData.quantity) <= 0) {
+    const qty = Number(formData.quantity);
+    if (!formData.quantity || isNaN(qty) || qty <= 0) {
       setError('Please provide a valid quantity greater than zero.');
       return;
     }
 
-    if (new Date(formData.expiresAt) <= new Date(formData.preparedAt)) {
+    if (!formData.preparedAt) {
+      setError('Preparation date and time is required.');
+      return;
+    }
+
+    if (!formData.expiresAt) {
+      setError('Safe consumption expiry date and time is required.');
+      return;
+    }
+
+    const prepTime = new Date(formData.preparedAt).getTime();
+    const expTime = new Date(formData.expiresAt).getTime();
+    const nowTime = Date.now();
+
+    if (isNaN(prepTime) || isNaN(expTime)) {
+      setError('Please provide valid preparation and expiry dates.');
+      return;
+    }
+
+    if (expTime <= prepTime) {
       setError('Expiry time must be later than preparation time.');
+      return;
+    }
+
+    if (expTime <= nowTime) {
+      setError('Expiry time must be later than the current time.');
       return;
     }
 
@@ -99,13 +137,14 @@ export const DonateFoodPage = () => {
     setIsSubmitting(true);
 
     // Create an immutable snapshot of the restaurant's address and GeoJSON coordinates
+    // Matching backend DonationCreate schema
     const donationPayload = {
       foodName: formData.foodName.trim(),
       category: formData.category,
-      dietary: formData.dietary,
-      quantity: Number(formData.quantity),
-      unit: formData.unit,
-      description: formData.description,
+      dietary: formData.dietary || 'Vegetarian',
+      quantity: qty,
+      unit: formData.unit || 'meals',
+      description: formData.description ? formData.description.trim() : '',
       preparedAt: formData.preparedAt,
       expiresAt: formData.expiresAt,
       // Immutable location snapshot strictly adhering to GeoJSON RFC 7946 [longitude, latitude]
@@ -114,23 +153,58 @@ export const DonateFoodPage = () => {
         type: 'Point',
         coordinates: [Number(restaurantCoords.lon), Number(restaurantCoords.lat)]
       },
-      pickupInstructions: formData.pickupInstructions,
-      freshnessDeclaration: formData.freshnessDeclaration,
-      restaurantId: user?.id || 'user-rest-101',
-      restaurantName: user?.organizationName || 'The Royal Kitchen & Caterers'
+      pickupInstructions: formData.pickupInstructions ? formData.pickupInstructions.trim() : '',
+      freshnessDeclaration: Boolean(formData.freshnessDeclaration)
     };
 
     try {
-      // Save donation with location snapshot to backend / MongoDB
-      await publishDonation(donationPayload);
-    } catch (apiErr) {
-      console.warn('Backend donation notice (persisting locally):', apiErr.message);
-    }
+      // Single authoritative creation entry point through DonationContext
+      const created = await addDonation(donationPayload, user);
 
-    // Persist in local donation context & notifications
-    addDonation(donationPayload, user);
-    setIsSubmitting(false);
-    navigate('/restaurant/donations');
+      if (!created) {
+        return;
+      }
+
+      setSuccessMessage(`Donation "${created.foodName || donationPayload.foodName}" successfully published.`);
+
+      // Reset form on success
+      setFormData({
+        foodName: '',
+        category: 'Cooked Meals',
+        dietary: 'Vegetarian',
+        quantity: '',
+        unit: 'meals',
+        description: '',
+        preparedAt: toDatetimeLocal(new Date()),
+        expiresAt: toDatetimeLocal(new Date(Date.now() + 8 * 3600 * 1000)),
+        pickupInstructions: 'Report to kitchen dispatch dock Gate 2.',
+        freshnessDeclaration: false
+      });
+
+      // Navigate to restaurant donations management view
+      navigate('/restaurant/donations', {
+        state: {
+          successMessage: `Donation "${created.foodName || donationPayload.foodName}" successfully listed on the network!`
+        }
+      });
+    } catch (apiErr) {
+      // Preserve form values on API failure so restaurant owner can correct/retry
+      console.error('[DonateFoodPage] Donation creation error:', apiErr);
+      const detail = apiErr.response?.data?.detail;
+      let errorMsg = 'Failed to publish surplus donation. Please verify all details and try again.';
+      if (typeof detail === 'string') {
+        errorMsg = detail;
+      } else if (Array.isArray(detail)) {
+        errorMsg = detail.map((d) => d.msg || d.message || JSON.stringify(d)).join(', ');
+      } else if (detail?.message) {
+        errorMsg = detail.message;
+      } else if (apiErr.message) {
+        errorMsg = apiErr.message;
+      }
+      setError(errorMsg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -181,6 +255,13 @@ export const DonateFoodPage = () => {
           </div>
         )}
 
+        {successMessage && (
+          <div className="mb-6 p-3.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{successMessage}</span>
+          </div>
+        )}
+
         {error && (
           <div className="mb-6 p-3.5 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -203,6 +284,7 @@ export const DonateFoodPage = () => {
                 <input
                   type="text"
                   name="foodName"
+                  data-testid="donate-food-name"
                   required
                   placeholder="e.g. Vegetable Biryani & Raita"
                   value={formData.foodName}
@@ -217,6 +299,7 @@ export const DonateFoodPage = () => {
                 </label>
                 <select
                   name="category"
+                  data-testid="donate-category"
                   value={formData.category}
                   onChange={handleChange}
                   className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] transition-all"
@@ -237,6 +320,7 @@ export const DonateFoodPage = () => {
                 </label>
                 <select
                   name="dietary"
+                  data-testid="donate-dietary"
                   value={formData.dietary}
                   onChange={handleChange}
                   className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] transition-all"
@@ -259,6 +343,7 @@ export const DonateFoodPage = () => {
                   step="1"
                   required
                   name="quantity"
+                  data-testid="donate-quantity"
                   placeholder="e.g. 50"
                   value={formData.quantity}
                   onChange={handleChange}
@@ -272,6 +357,7 @@ export const DonateFoodPage = () => {
                 </label>
                 <select
                   name="unit"
+                  data-testid="donate-unit"
                   value={formData.unit}
                   onChange={handleChange}
                   className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] transition-all"
@@ -291,6 +377,7 @@ export const DonateFoodPage = () => {
               <textarea
                 rows={2}
                 name="description"
+                data-testid="donate-description"
                 value={formData.description}
                 onChange={handleChange}
                 placeholder="Mention storage state (e.g. held hot at >65°C in insulated containers, sealed trays, allergens...)"
@@ -399,6 +486,7 @@ export const DonateFoodPage = () => {
                   <input
                     type="text"
                     name="pickupInstructions"
+                    data-testid="donate-instructions"
                     value={formData.pickupInstructions}
                     onChange={handleChange}
                     placeholder="e.g. Enter through Gate 2, ask for Duty Chef Manoj at kitchen dock"
@@ -440,6 +528,7 @@ export const DonateFoodPage = () => {
               <input
                 type="checkbox"
                 name="freshnessDeclaration"
+                data-testid="donate-freshness-declaration"
                 checked={formData.freshnessDeclaration}
                 onChange={handleChange}
                 className="mt-1 h-4 w-4 rounded border-gray-300 text-[#533afd] focus:ring-[#533afd]"
@@ -460,10 +549,11 @@ export const DonateFoodPage = () => {
               type="submit"
               variant="primary"
               size="md"
-              disabled={isSubmitting || !hasConfiguredLocation}
+              data-testid="donate-submit"
+              disabled={isSubmitting || actionLoading || !hasConfiguredLocation}
               spark
             >
-              {isSubmitting ? 'Publishing...' : 'Publish Surplus Donation'}
+              {isSubmitting || actionLoading ? 'Publishing...' : 'Publish Surplus Donation'}
             </Button>
           </div>
         </form>

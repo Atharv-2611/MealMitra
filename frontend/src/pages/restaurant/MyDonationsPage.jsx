@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useDonations } from '../../context/DonationContext';
 import { Button } from '../../components/common/Button';
@@ -10,25 +10,69 @@ import {
   PlusCircle,
   Search,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  CheckCircle2,
+  X,
+  KeyRound,
+  AlertCircle
 } from 'lucide-react';
 
 export const MyDonationsPage = () => {
   const { user } = useAuth();
-  const { donations, updateDonationStatus, cancelDonation } = useDonations();
+  const {
+    donations,
+    verifyPickup,
+    cancelDonation,
+    refreshDonations,
+    actionLoading
+  } = useDonations();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  // Initialize flash message from React Router location state if present
+  const [flashMessage, setFlashMessage] = useState(() => location.state?.successMessage || '');
+
+  // Immediately consume navigation state so refresh or back-navigation does not re-trigger it
+  useEffect(() => {
+    if (location.state?.successMessage) {
+      navigate(location.pathname, { replace: true, state: {} });
+    }
+  }, [location.state?.successMessage, location.pathname, navigate]);
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDonation, setSelectedDonation] = useState(null);
+
+  // Verification PIN modal state
+  const [verifyModalItem, setVerifyModalItem] = useState(null);
+  const [pinCode, setPinCode] = useState('');
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState('');
+  const [verifySuccessNotice, setVerifySuccessNotice] = useState('');
+
+  // Cancellation modal state
   const [cancelModalItem, setCancelModalItem] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+  const [cancelSuccessNotice, setCancelSuccessNotice] = useState('');
+
   const [currentPage, setCurrentPage] = useState(1);
   const ITEMS_PER_PAGE = 10;
 
-  // Filter donations belonging to this restaurant
-  const myDonations = donations.filter(
-    (d) => d.restaurantId === user?.id || user?.role === 'restaurant'
-  );
+  // Strict ownership filtering:
+  // - Real authenticated restaurant: strictly matches d.restaurantId === user.id.
+  //   Never uses fallback restaurant ID, and never uses permissive role-based conditions.
+  // - Demo user: isolated to demo restaurant ID fixtures ('user-rest-101') or user.id if demo.
+  const isDemoMode = Boolean(user?.isDemo);
+  const myDonations = donations.filter((d) => {
+    if (!d.restaurantId) return false;
+    if (isDemoMode) {
+      const demoRestId = user?.id || 'user-rest-101';
+      return d.restaurantId === demoRestId;
+    }
+    return Boolean(user?.id && d.restaurantId === user.id);
+  });
 
   const query = searchQuery.trim().toLowerCase();
   const filteredDonations = myDonations.filter((item) => {
@@ -57,23 +101,180 @@ export const MyDonationsPage = () => {
   const startIndex = (safeCurrentPage - 1) * ITEMS_PER_PAGE;
   const paginatedDonations = filteredDonations.slice(startIndex, startIndex + ITEMS_PER_PAGE);
 
-  const handleMarkPickedUp = (id) => {
-    updateDonationStatus(id, 'picked_up');
-    if (selectedDonation?.id === id) {
-      setSelectedDonation(null);
+  // Handover PIN verification handlers
+  const handleOpenVerifyModal = (item) => {
+    if (item.status !== 'claimed') return;
+    setVerifyModalItem(item);
+    setPinCode('');
+    setVerifyError('');
+  };
+
+  const handleCloseVerifyModal = () => {
+    if (isVerifying) return;
+    setVerifyModalItem(null);
+    setPinCode('');
+    setVerifyError('');
+  };
+
+  const handleConfirmVerifyPickup = async (e) => {
+    if (e) e.preventDefault();
+    if (!verifyModalItem || isVerifying || actionLoading) return;
+
+    const trimmedCode = pinCode.trim();
+    if (!trimmedCode || trimmedCode.length < 4 || trimmedCode.length > 10) {
+      setVerifyError('Please enter a valid 4 to 10-character pickup code provided by the shelter.');
+      return;
+    }
+
+    setIsVerifying(true);
+    setVerifyError('');
+
+    try {
+      await verifyPickup(verifyModalItem.id, trimmedCode);
+
+      setVerifySuccessNotice(
+        `Pickup verified successfully for "${verifyModalItem.foodName}". Batch marked as picked up.`
+      );
+      // Clear PIN input only after successful verification
+      setPinCode('');
+      setVerifyModalItem(null);
+      if (selectedDonation?.id === verifyModalItem.id) {
+        setSelectedDonation(null);
+      }
+    } catch (err) {
+      console.error('[MyDonationsPage] verifyPickup failed:', err);
+      const status = err.response?.status;
+      const detail = err.response?.data?.detail;
+
+      if (status === 409) {
+        setVerifyError(
+          detail || 'Donation status conflict or listing expired. Refreshing feed...'
+        );
+        try {
+          if (refreshDonations) await refreshDonations();
+        } catch {}
+      } else if (status === 429) {
+        setVerifyError(
+          detail || 'Maximum verification attempts exceeded. Pickup verification is locked.'
+        );
+      } else if (status === 400) {
+        setVerifyError(
+          detail || 'Invalid verification code. Please check the PIN provided by the shelter.'
+        );
+      } else if (status === 403) {
+        setVerifyError(
+          detail || 'Forbidden: You are not authorized to verify pickup for this donation.'
+        );
+      } else {
+        setVerifyError(
+          detail || err.message || 'Pickup verification failed. Please try again.'
+        );
+      }
+      // Note: pinCode is preserved on recoverable errors so the user can easily adjust without full re-typing
+    } finally {
+      setIsVerifying(false);
     }
   };
 
-  const handleConfirmCancel = () => {
-    if (cancelModalItem) {
-      cancelDonation(cancelModalItem.id, cancelReason);
+  // Cancellation handlers
+  const handleOpenCancelModal = (item) => {
+    setCancelModalItem(item);
+    setCancelReason('');
+    setCancelError('');
+  };
+
+  const handleCloseCancelModal = () => {
+    if (isCancelling) return;
+    setCancelModalItem(null);
+    setCancelReason('');
+    setCancelError('');
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!cancelModalItem || isCancelling || actionLoading) return;
+    setIsCancelling(true);
+    setCancelError('');
+
+    try {
+      const reasonText = cancelReason.trim() || 'Cancelled by donor restaurant';
+      await cancelDonation(cancelModalItem.id, reasonText);
+
+      setCancelSuccessNotice(
+        `Donation listing "${cancelModalItem.foodName}" was cancelled.`
+      );
       setCancelModalItem(null);
       setCancelReason('');
+      if (selectedDonation?.id === cancelModalItem.id) {
+        setSelectedDonation(null);
+      }
+    } catch (err) {
+      console.error('[MyDonationsPage] cancelDonation failed:', err);
+      const errMsg =
+        err.response?.data?.detail ||
+        err.message ||
+        'Failed to cancel donation. Please try again.';
+      setCancelError(errMsg);
+    } finally {
+      setIsCancelling(false);
     }
   };
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10 space-y-6">
+      {/* Success Flash Banner */}
+      {flashMessage && (
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span className="font-medium text-emerald-800">{flashMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFlashMessage('')}
+            className="text-emerald-700 hover:text-emerald-900 p-1 rounded-md hover:bg-emerald-100 transition-colors shrink-0"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Verification Success Banner */}
+      {verifySuccessNotice && (
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span className="font-medium text-emerald-800">{verifySuccessNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVerifySuccessNotice('')}
+            className="text-emerald-700 hover:text-emerald-900 p-1 rounded-md hover:bg-emerald-100 transition-colors shrink-0"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Cancellation Success Banner */}
+      {cancelSuccessNotice && (
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span className="font-medium text-emerald-800">{cancelSuccessNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCancelSuccessNotice('')}
+            className="text-emerald-700 hover:text-emerald-900 p-1 rounded-md hover:bg-emerald-100 transition-colors shrink-0"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 border-b border-[#e3e8ee] gap-4">
         <div>
@@ -108,7 +309,7 @@ export const MyDonationsPage = () => {
 
         {/* Filter Tabs */}
         <div className="flex items-center gap-1 overflow-x-auto p-1 bg-[#f6f9fc] border border-[#e3e8ee] rounded-full">
-          {['all', 'available', 'claimed', 'picked_up', 'cancelled'].map((st) => (
+          {['all', 'available', 'claimed', 'picked_up', 'cancelled', 'expired'].map((st) => (
             <button
               key={st}
               type="button"
@@ -119,35 +320,46 @@ export const MyDonationsPage = () => {
                   : 'text-[#64748d] hover:text-[#0d253d]'
               }`}
             >
-              {st.replace('_', ' ')}
+              {st === 'picked_up' ? 'Picked Up' : st.replace('_', ' ')}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Donations List Container */}
+      {/* Donations Table */}
       <div className="bg-white border border-[#e3e8ee] rounded-xl shadow-stripe-1 overflow-hidden">
         {filteredDonations.length === 0 ? (
           <div className="p-16 text-center space-y-3">
             <div className="w-12 h-12 rounded-full bg-[#f6f9fc] border border-[#e3e8ee] text-[#64748d] flex items-center justify-center mx-auto">
-              <UtensilsCrossed className="w-6 h-6" />
+              <UtensilsCrossed className="w-6 h-6 text-[#533afd]" />
             </div>
             <h3 className="text-base font-normal text-[#0d253d]">
-              No donations match your filters
+              No donations found
             </h3>
             <p className="text-xs text-[#64748d] max-w-sm mx-auto font-light">
-              Try adjusting your search criteria or create a new food donation listing.
+              {searchQuery || statusFilter !== 'all'
+                ? 'Try adjusting your search criteria or filter to see more listings.'
+                : 'You have not published any surplus food donations yet.'}
             </p>
+            {!searchQuery && statusFilter === 'all' && (
+              <div className="pt-2">
+                <Link to="/restaurant/donate">
+                  <Button variant="primary" size="sm">
+                    Publish First Donation
+                  </Button>
+                </Link>
+              </div>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#e3e8ee] bg-[#f6f9fc] text-[11px] font-semibold text-[#64748d] uppercase tracking-wider">
-                  <th className="py-3 px-4 md:px-6">Food Name & Ref</th>
+                  <th className="py-3 px-4 md:px-6">Food Batch</th>
                   <th className="py-3 px-4">Category</th>
                   <th className="py-3 px-4">Portions</th>
-                  <th className="py-3 px-4">Expiry Window</th>
+                  <th className="py-3 px-4">Claimed By</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
@@ -157,7 +369,7 @@ export const MyDonationsPage = () => {
                   <tr key={item.id} className="hover:bg-[#f6f9fc]/60 transition-colors">
                     <td className="py-4 px-4 md:px-6">
                       <p className="font-normal text-[#0d253d]">{item.foodName}</p>
-                      <p className="text-[11px] text-[#64748d] mt-0.5 tnum">{item.id}</p>
+                      <p className="text-[11px] text-[#64748d] tnum mt-0.5">{item.id}</p>
                     </td>
                     <td className="py-4 px-4">
                       <CategoryBadge category={item.category} />
@@ -166,34 +378,23 @@ export const MyDonationsPage = () => {
                       {item.quantity} {item.unit}
                     </td>
                     <td className="py-4 px-4">
-                      {item.expiresAt ? (
-                        <>
-                          <p className="text-rose-600 font-normal tnum">
-                            {new Date(item.expiresAt).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit'
-                            })}
+                      {item.claimedBy ? (
+                        <div>
+                          <p className="font-normal text-[#0d253d]">
+                            {item.claimedBy.shelterName}
                           </p>
                           <p className="text-[11px] text-[#64748d] tnum">
-                            {new Date(item.expiresAt).toLocaleDateString([], {
-                              month: 'short',
-                              day: 'numeric'
-                            })}
+                            {item.claimedBy.contactPhone}
                           </p>
-                        </>
+                        </div>
                       ) : (
-                        <span className="text-[#64748d]">--</span>
+                        <span className="text-[#64748d] italic text-xs">Unclaimed</span>
                       )}
                     </td>
                     <td className="py-4 px-4">
-                      <Badge variant={item.status}>
-                        {item.status.replace('_', ' ')}
+                      <Badge variant={item.status === 'expired' ? 'neutral' : item.status}>
+                        {item.status === 'picked_up' ? 'Picked Up' : item.status.replace('_', ' ')}
                       </Badge>
-                      {item.claimedBy && (
-                        <p className="text-[11px] text-[#533afd] font-medium mt-1 truncate max-w-[160px]">
-                          {item.claimedBy.shelterName}
-                        </p>
-                      )}
                     </td>
                     <td className="py-4 px-4 text-right">
                       <div className="flex items-center justify-end gap-1.5">
@@ -209,9 +410,12 @@ export const MyDonationsPage = () => {
                           <Button
                             variant="primary"
                             size="sm"
-                            onClick={() => handleMarkPickedUp(item.id)}
+                            icon={KeyRound}
+                            data-testid="verify-handover-btn"
+                            onClick={() => handleOpenVerifyModal(item)}
+                            disabled={isVerifying || isCancelling}
                           >
-                            Mark Picked Up
+                            Verify Handover
                           </Button>
                         )}
 
@@ -219,7 +423,8 @@ export const MyDonationsPage = () => {
                           <Button
                             variant="danger"
                             size="sm"
-                            onClick={() => setCancelModalItem(item)}
+                            onClick={() => handleOpenCancelModal(item)}
+                            disabled={isCancelling || isVerifying}
                           >
                             Cancel
                           </Button>
@@ -303,8 +508,8 @@ export const MyDonationsPage = () => {
           <div className="space-y-5 text-sm">
             <div className="flex items-center justify-between pb-3 border-b border-[#e3e8ee]">
               <span className="text-xs text-[#64748d]">Current Status</span>
-              <Badge variant={selectedDonation.status}>
-                {selectedDonation.status.replace('_', ' ')}
+              <Badge variant={selectedDonation.status === 'expired' ? 'neutral' : selectedDonation.status}>
+                {selectedDonation.status === 'picked_up' ? 'Picked Up' : selectedDonation.status.replace('_', ' ')}
               </Badge>
             </div>
 
@@ -371,9 +576,14 @@ export const MyDonationsPage = () => {
                 <Button
                   variant="primary"
                   size="sm"
-                  onClick={() => handleMarkPickedUp(selectedDonation.id)}
+                  icon={KeyRound}
+                  onClick={() => {
+                    const itemToVerify = selectedDonation;
+                    handleOpenVerifyModal(itemToVerify);
+                  }}
+                  disabled={isVerifying || isCancelling}
                 >
-                  Confirm Handover Complete
+                  Verify Handover
                 </Button>
               )}
               <Button
@@ -388,10 +598,97 @@ export const MyDonationsPage = () => {
         )}
       </Modal>
 
+      {/* Handover Verification PIN Modal */}
+      <Modal
+        isOpen={Boolean(verifyModalItem)}
+        onClose={handleCloseVerifyModal}
+        title="Verify Physical Handover"
+        subtitle={`Enter pickup PIN for batch "${verifyModalItem?.foodName}"`}
+      >
+        <form onSubmit={handleConfirmVerifyPickup} className="space-y-4">
+          <p className="text-xs text-[#64748d] font-light leading-relaxed">
+            The shelter volunteer or vehicle driver will provide a 4-digit code. Enter it below to verify and complete the handover.
+          </p>
+
+          {/* Conflict or Error Alert */}
+          {verifyError && (
+            <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <span className="font-medium text-rose-900">Verification Failed</span>
+                <p>{verifyError}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Claim Summary */}
+          {verifyModalItem && (
+            <div className="p-3 bg-[#f6f9fc] border border-[#e3e8ee] rounded-xl text-xs space-y-1.5 text-[#273951]">
+              <div className="flex justify-between">
+                <span className="text-[#64748d]">Claiming NGO:</span>
+                <span className="font-medium text-[#0d253d]">
+                  {verifyModalItem.claimedBy?.shelterName || 'Registered Shelter'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748d]">Portions:</span>
+                <span className="font-medium text-[#0d253d] tnum">
+                  {verifyModalItem.quantity} {verifyModalItem.unit}
+                </span>
+              </div>
+              {verifyModalItem.claimedBy?.contactPhone && (
+                <div className="flex justify-between">
+                  <span className="text-[#64748d]">Contact:</span>
+                  <span className="tnum">{verifyModalItem.claimedBy.contactPhone}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* PIN Input */}
+          <div>
+            <label className="block text-xs font-medium text-[#0d253d] mb-1.5">
+              Pickup Verification PIN (from Shelter Volunteer)
+            </label>
+            <input
+              type="text"
+              autoFocus
+              maxLength={10}
+              data-testid="handover-pin-input"
+              value={pinCode}
+              onChange={(e) => setPinCode(e.target.value.replace(/[^0-9a-zA-Z]/g, ''))}
+              placeholder="e.g. 4829"
+              disabled={isVerifying}
+              className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-lg px-4 py-2.5 text-center font-mono text-xl tracking-[0.25em] focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] disabled:bg-[#f6f9fc] disabled:cursor-not-allowed"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#e3e8ee]">
+            <Button
+              variant="subtle"
+              size="sm"
+              onClick={handleCloseVerifyModal}
+              disabled={isVerifying}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              data-testid="handover-pin-submit"
+              disabled={isVerifying || pinCode.trim().length < 4}
+            >
+              {isVerifying ? 'Verifying...' : 'Confirm Handover'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
       {/* Cancel Confirmation Modal */}
       <Modal
         isOpen={Boolean(cancelModalItem)}
-        onClose={() => setCancelModalItem(null)}
+        onClose={handleCloseCancelModal}
         title="Cancel Food Donation"
         subtitle={`Are you sure you want to cancel listing ${cancelModalItem?.id}?`}
       >
@@ -399,6 +696,17 @@ export const MyDonationsPage = () => {
           <p className="text-xs text-[#64748d] font-light">
             Once cancelled, shelters will no longer be able to discover or reserve this batch.
           </p>
+
+          {/* Cancellation Error Banner */}
+          {cancelError && (
+            <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <span className="font-medium text-rose-900">Cancellation Failed</span>
+                <p>{cancelError}</p>
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-[#0d253d] mb-1">
@@ -408,16 +716,18 @@ export const MyDonationsPage = () => {
               type="text"
               value={cancelReason}
               onChange={(e) => setCancelReason(e.target.value)}
+              disabled={isCancelling}
               placeholder="e.g. Consumed internally or cold chain compromised"
-              className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd]"
+              className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] disabled:bg-[#f6f9fc] disabled:cursor-not-allowed"
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-3">
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#e3e8ee]">
             <Button
               variant="subtle"
               size="sm"
-              onClick={() => setCancelModalItem(null)}
+              onClick={handleCloseCancelModal}
+              disabled={isCancelling}
             >
               Keep Listing
             </Button>
@@ -425,8 +735,9 @@ export const MyDonationsPage = () => {
               variant="danger"
               size="sm"
               onClick={handleConfirmCancel}
+              disabled={isCancelling}
             >
-              Confirm Cancellation
+              {isCancelling ? 'Cancelling...' : 'Confirm Cancellation'}
             </Button>
           </div>
         </div>

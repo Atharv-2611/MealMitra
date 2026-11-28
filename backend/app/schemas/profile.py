@@ -11,7 +11,7 @@ class ProfileLocationUpdate(BaseModel):
     name: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
-    role: Optional[str] = None
+    # Note: 'role' is strictly immutable post-registration and excluded from updates
     # Restaurant-specific fields
     fssaiLicense: Optional[str] = None
     openingHours: Optional[str] = None

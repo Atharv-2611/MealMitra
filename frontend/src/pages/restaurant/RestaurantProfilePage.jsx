@@ -423,6 +423,7 @@ export const RestaurantProfilePage = () => {
                   type="button"
                   onClick={handleSaveLocationOnly}
                   disabled={isSavingLocation}
+                  data-testid="profile-save-location"
                   className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#0d253d] hover:bg-[#1a3858] disabled:bg-[#a8c3de] text-white text-xs font-medium rounded-md shadow-xs transition-colors whitespace-nowrap cursor-pointer"
                 >
                   {isSavingLocation ? (

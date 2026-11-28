@@ -3,6 +3,8 @@
 .env
 .env.*
 !.env.example
+!*.env*.example
+!.env*.example
 
 
 # Python
@@ -19,6 +21,17 @@ dist/
 .vscode/
 .idea/
 
+# Firebase Service Account Credentials & Secrets
+*serviceAccountKey*.json
+*firebase*.json
+!firebase.json
+serviceAccountKey.json
+firebase-debug.log
+
 # OS
 .DS_Store
 Thumbs.db
+
+# Playwright generated output
+playwright-report/
+test-results/

@@ -1,7 +1,8 @@
-from datetime import datetime
-from typing import Optional
-from fastapi import APIRouter, HTTPException, status
+from datetime import datetime, timezone
+from typing import Optional, Dict, Any
+from fastapi import APIRouter, Depends, HTTPException, status
 from app.database.connection import get_db, check_database_connection
+from app.utils.firebase_auth import get_current_firebase_user
 from app.schemas.profile import ProfileLocationUpdate, UserProfile, RestaurantLocationUpdate, RestaurantProfile
 
 router = APIRouter()
@@ -78,11 +79,23 @@ def get_user_profile(user_id: str):
 
 
 @router.put("/{user_id}/location", response_model=UserProfile)
-def update_user_location(user_id: str, payload: ProfileLocationUpdate):
+def update_user_location(
+    user_id: str,
+    payload: ProfileLocationUpdate,
+    current_user: Dict[str, Any] = Depends(get_current_firebase_user)
+):
     """
     Update the organization's receiving or pickup address and GeoJSON coordinates.
     GeoJSON coordinates must strictly follow [longitude, latitude] order.
+    Protected: Requires valid Firebase ID token matching the profile user_id.
     """
+    auth_uid = current_user.get("uid")
+    if auth_uid != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: You are not authorized to update another user's profile."
+        )
+
     if not payload.address or not payload.address.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -109,19 +122,15 @@ def update_user_location(user_id: str, payload: ProfileLocationUpdate):
             "type": "Point",
             "coordinates": [float(lon), float(lat)]
         },
-        "updatedAt": datetime.utcnow().isoformat()
+        "updatedAt": datetime.now(timezone.utc).isoformat()
     }
 
     if payload.organizationName:
         update_fields["organizationName"] = payload.organizationName
     if payload.name:
         update_fields["name"] = payload.name
-    if payload.email:
-        update_fields["email"] = payload.email
     if payload.phone:
         update_fields["phone"] = payload.phone
-    if payload.role:
-        update_fields["role"] = payload.role
     if payload.fssaiLicense is not None:
         update_fields["fssaiLicense"] = payload.fssaiLicense
     if payload.openingHours is not None:
@@ -137,16 +146,36 @@ def update_user_location(user_id: str, payload: ProfileLocationUpdate):
     if payload.darpanId is not None:
         update_fields["darpanId"] = payload.darpanId
 
+    # Explicitly guarantee 'role' is never mutable via profile updates
+    update_fields.pop("role", None)
+
     db = get_db()
     if db is not None and check_database_connection():
         try:
-            coll_name = "shelters" if "shel" in user_id.lower() or payload.role == "shelter" else "restaurants"
+            # Query existing user from DB to preserve their immutable role
+            existing_user = db["users"].find_one({"$or": [{"id": user_id}, {"uid": user_id}]})
+            if existing_user:
+                stored_role = existing_user.get("role", "restaurant")
+            else:
+                if db["shelters"].find_one({"id": user_id}):
+                    stored_role = "shelter"
+                else:
+                    stored_role = "restaurant"
+
+            coll_name = "shelters" if stored_role == "shelter" else "restaurants"
+
+            # Update role-specific collection
             db[coll_name].update_one(
                 {"id": user_id},
-                {"$set": update_fields, "$setOnInsert": {"id": user_id, "role": payload.role or ("shelter" if coll_name == "shelters" else "restaurant")}},
-                upsert=True
+                {"$set": update_fields}
             )
-            saved = db[coll_name].find_one({"id": user_id})
+            # Update unified users collection
+            db["users"].update_one(
+                {"$or": [{"id": user_id}, {"uid": user_id}]},
+                {"$set": update_fields}
+            )
+
+            saved = db["users"].find_one({"$or": [{"id": user_id}, {"uid": user_id}]}) or db[coll_name].find_one({"id": user_id})
             if saved:
                 saved["_id"] = str(saved.get("_id", ""))
                 _FALLBACK_PROFILES[user_id] = saved
@@ -154,18 +183,22 @@ def update_user_location(user_id: str, payload: ProfileLocationUpdate):
         except Exception as e:
             pass
 
-    # Save to memory fallback
+    # Save to memory fallback (preserving immutable role)
     if user_id not in _FALLBACK_PROFILES:
         _FALLBACK_PROFILES[user_id] = {
             "id": user_id,
             "organizationName": payload.organizationName or "Partner Organization",
-            "role": payload.role or ("shelter" if "shel" in user_id.lower() else "restaurant")
+            "role": "shelter" if "shel" in user_id.lower() else "restaurant"
         }
     _FALLBACK_PROFILES[user_id].update(update_fields)
     return _FALLBACK_PROFILES[user_id]
 
 
 @router.put("/{user_id}", response_model=UserProfile)
-def update_full_profile(user_id: str, payload: ProfileLocationUpdate):
-    """Update complete profile details."""
-    return update_user_location(user_id, payload)
+def update_full_profile(
+    user_id: str,
+    payload: ProfileLocationUpdate,
+    current_user: Dict[str, Any] = Depends(get_current_firebase_user)
+):
+    """Update complete profile details. Requires authentication matching the profile user_id."""
+    return update_user_location(user_id, payload, current_user=current_user)

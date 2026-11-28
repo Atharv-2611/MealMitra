@@ -1,20 +1,55 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { auth } from '../../config/firebase.js';
 import { Button } from '../../components/common/Button';
-import { UtensilsCrossed, ArrowLeft, CheckCircle2 } from 'lucide-react';
+import { UtensilsCrossed, ArrowLeft, CheckCircle2, AlertCircle } from 'lucide-react';
 
 export const ForgotPasswordPage = () => {
   const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    setError('');
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setError('Please provide a valid registered email address.');
+      return;
+    }
+
     setLoading(true);
-    setTimeout(() => {
-      setLoading(false);
+    try {
+      if (auth) {
+        await sendPasswordResetEmail(auth, trimmedEmail);
+      }
       setSubmitted(true);
-    }, 450);
+    } catch (err) {
+      switch (err.code) {
+        case 'auth/invalid-email':
+          setError('Please provide a valid email address.');
+          break;
+        case 'auth/user-not-found':
+          // In environments with email enumeration protection enabled, Firebase might not throw this.
+          // For security, show recovery submitted view to not reveal user existence.
+          setSubmitted(true);
+          break;
+        case 'auth/too-many-requests':
+          setError('Access temporarily blocked due to too many attempts. Please try again later.');
+          break;
+        case 'auth/network-request-failed':
+          setError('Network connection failed. Please check your internet connection.');
+          break;
+        default:
+          setError(err.message || 'Unable to send recovery email. Please try again.');
+          break;
+      }
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -54,6 +89,13 @@ export const ForgotPasswordPage = () => {
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
+              {error && (
+                <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-[#0d253d] mb-1">
                   Registered Email Address
@@ -98,3 +140,4 @@ export const ForgotPasswordPage = () => {
   );
 };
 
+export default ForgotPasswordPage;
