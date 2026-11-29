@@ -1,5 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { auth } from '../../config/firebase';
+import {
+  updatePassword,
+  reauthenticateWithCredential,
+  EmailAuthProvider
+} from 'firebase/auth';
+import { updateNotificationPreferences, getMe } from '../../services/api';
 import { Button } from '../../components/common/Button';
 import {
   Lock,
@@ -10,6 +17,8 @@ import {
 } from 'lucide-react';
 
 export const SettingsPage = () => {
+  const { user } = useAuth();
+
   const [passwordState, setPasswordState] = useState({
     currentPassword: '',
     newPassword: '',
@@ -25,11 +34,42 @@ export const SettingsPage = () => {
 
   const [passwordSuccess, setPasswordSuccess] = useState(false);
   const [passwordError, setPasswordError] = useState('');
-  const [prefSuccess, setPrefSuccess] = useState(false);
+  const [passwordLoading, setPasswordLoading] = useState(false);
 
-  const handlePasswordSubmit = (e) => {
+  const [prefSuccess, setPrefSuccess] = useState(false);
+  const [prefError, setPrefError] = useState('');
+  const [prefLoading, setPrefLoading] = useState(false);
+
+  // Determine if the authenticated user is using Google Single Sign-On
+  const isGoogleUser =
+    auth?.currentUser?.providerData?.some((p) => p.providerId === 'google.com') ||
+    user?.provider === 'google.com';
+
+  // Synchronize saved preferences on mount
+  useEffect(() => {
+    if (user?.notificationPreferences) {
+      setNotifications((prev) => ({
+        ...prev,
+        ...user.notificationPreferences
+      }));
+    } else if (user?.id) {
+      getMe()
+        .then((profile) => {
+          if (profile?.notificationPreferences) {
+            setNotifications((prev) => ({
+              ...prev,
+              ...profile.notificationPreferences
+            }));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [user]);
+
+  const handlePasswordSubmit = async (e) => {
     e.preventDefault();
     setPasswordError('');
+    setPasswordSuccess(false);
 
     if (passwordState.newPassword !== passwordState.confirmPassword) {
       setPasswordError('New passwords do not match.');
@@ -41,14 +81,62 @@ export const SettingsPage = () => {
       return;
     }
 
-    setPasswordSuccess(true);
-    setPasswordState({ currentPassword: '', newPassword: '', confirmPassword: '' });
-    setTimeout(() => setPasswordSuccess(false), 4000);
+    if (!passwordState.currentPassword) {
+      setPasswordError('Please enter your current password to confirm.');
+      return;
+    }
+
+    setPasswordLoading(true);
+    try {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.email) {
+        throw new Error('Your session expired. Please log in again.');
+      }
+
+      // Re-authenticate user with current password
+      const credential = EmailAuthProvider.credential(currentUser.email, passwordState.currentPassword);
+      await reauthenticateWithCredential(currentUser, credential);
+
+      // Update password
+      await updatePassword(currentUser, passwordState.newPassword);
+
+      setPasswordSuccess(true);
+      setPasswordState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setTimeout(() => setPasswordSuccess(false), 5000);
+    } catch (err) {
+      console.error('Password update failure:', err);
+      let message = 'Failed to update password. Please check your credentials.';
+      if (err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
+        message = 'The current password you entered is incorrect.';
+      } else if (err.code === 'auth/weak-password') {
+        message = 'The new password is too weak. Please use at least 6 characters.';
+      } else if (err.code === 'auth/requires-recent-login') {
+        message = 'This action requires recent authentication. Please sign out and sign back in.';
+      } else if (err.message) {
+        message = err.message;
+      }
+      setPasswordError(message);
+    } finally {
+      setPasswordLoading(false);
+    }
   };
 
-  const handlePrefSave = () => {
-    setPrefSuccess(true);
-    setTimeout(() => setPrefSuccess(false), 3000);
+  const handlePrefSave = async () => {
+    setPrefLoading(true);
+    setPrefError('');
+    setPrefSuccess(false);
+    try {
+      if (user?.id) {
+        await updateNotificationPreferences(user.id, notifications);
+      }
+      setPrefSuccess(true);
+      setTimeout(() => setPrefSuccess(false), 4000);
+    } catch (err) {
+      console.error('Error saving notification preferences:', err);
+      setPrefError('Failed to save preferences to your profile. Please try again.');
+    } finally {
+      setPrefLoading(false);
+    }
   };
 
   return (
@@ -87,57 +175,73 @@ export const SettingsPage = () => {
           </div>
         )}
 
-        <form onSubmit={handlePasswordSubmit} className="space-y-4 max-w-lg">
-          <div>
-            <label className="block text-xs font-medium text-[#0d253d] mb-1">
-              Current Password
-            </label>
-            <input
-              type="password"
-              required
-              value={passwordState.currentPassword}
-              onChange={(e) => setPasswordState({ ...passwordState, currentPassword: e.target.value })}
-              placeholder="••••••••"
-              className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] transition-all"
-            />
+        {isGoogleUser ? (
+          <div className="p-4 rounded-xl bg-[#eef0ff] border border-[#b9b9f9]/60 flex items-start gap-3.5 max-w-lg">
+            <div className="w-8 h-8 rounded-full bg-white text-[#533afd] flex items-center justify-center shrink-0 shadow-2xs mt-0.5">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-[#0d253d]">
+                Google Single Sign-On Active
+              </p>
+              <p className="text-xs text-[#64748d] mt-1 font-light leading-relaxed">
+                Your account is authenticated via Google. Password updates, multi-factor verification, and account recovery are securely managed directly through your Google Account settings.
+              </p>
+            </div>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        ) : (
+          <form onSubmit={handlePasswordSubmit} className="space-y-4 max-w-lg">
             <div>
               <label className="block text-xs font-medium text-[#0d253d] mb-1">
-                New Password
+                Current Password
               </label>
               <input
                 type="password"
                 required
-                value={passwordState.newPassword}
-                onChange={(e) => setPasswordState({ ...passwordState, newPassword: e.target.value })}
-                placeholder="Min 6 characters"
+                value={passwordState.currentPassword}
+                onChange={(e) => setPasswordState({ ...passwordState, currentPassword: e.target.value })}
+                placeholder="••••••••"
                 className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] transition-all"
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-[#0d253d] mb-1">
-                Confirm New Password
-              </label>
-              <input
-                type="password"
-                required
-                value={passwordState.confirmPassword}
-                onChange={(e) => setPasswordState({ ...passwordState, confirmPassword: e.target.value })}
-                placeholder="Re-enter password"
-                className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] transition-all"
-              />
-            </div>
-          </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-[#0d253d] mb-1">
+                  New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={passwordState.newPassword}
+                  onChange={(e) => setPasswordState({ ...passwordState, newPassword: e.target.value })}
+                  placeholder="Min 6 characters"
+                  className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] transition-all"
+                />
+              </div>
 
-          <div className="pt-2">
-            <Button type="submit" variant="primary" size="sm" spark>
-              Update Password
-            </Button>
-          </div>
-        </form>
+              <div>
+                <label className="block text-xs font-medium text-[#0d253d] mb-1">
+                  Confirm New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={passwordState.confirmPassword}
+                  onChange={(e) => setPasswordState({ ...passwordState, confirmPassword: e.target.value })}
+                  placeholder="Re-enter password"
+                  className="w-full bg-white text-[#0d253d] border border-[#a8c3de] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#533afd] focus:ring-1 focus:ring-[#533afd] transition-all"
+                />
+              </div>
+            </div>
+
+            <div className="pt-2">
+              <Button type="submit" variant="primary" size="sm" disabled={passwordLoading} spark>
+                {passwordLoading ? 'Updating Password...' : 'Update Password'}
+              </Button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* 2. Notification Preferences */}
@@ -153,7 +257,14 @@ export const SettingsPage = () => {
         {prefSuccess && (
           <div className="mb-5 p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Alert preferences saved!</span>
+            <span>Alert preferences saved successfully to your profile!</span>
+          </div>
+        )}
+
+        {prefError && (
+          <div className="mb-5 p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{prefError}</span>
           </div>
         )}
 
@@ -202,11 +313,16 @@ export const SettingsPage = () => {
               type="button"
               variant="secondary"
               size="sm"
+              disabled={prefLoading}
               onClick={handlePrefSave}
             >
-              Save Alert Preferences
+              {prefLoading ? 'Saving Preferences...' : 'Save Alert Preferences'}
             </Button>
           </div>
+
+          <p className="text-[11px] text-[#64748d] font-light mt-3 leading-relaxed">
+            * Notification preferences are saved to your verified profile. Urgent dispatch alerts will route through connected email/SMS delivery gateways once configured in your region.
+          </p>
         </div>
       </div>
 

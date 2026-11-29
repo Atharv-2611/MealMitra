@@ -11,86 +11,14 @@ import { getMe, registerUserProfile } from '../services/api.js';
 
 const AuthContext = createContext(null);
 
-export const DEMO_USERS = {
-  restaurant: {
-    id: 'user-rest-101',
-    name: 'Vikram Sethi',
-    email: 'contact@royalkitchen.com',
-    role: 'restaurant',
-    organizationName: 'The Royal Kitchen & Caterers',
-    phone: '+91 98201 44521',
-    address: '42 Senapati Bapat Marg, Lower Parel, Mumbai, Maharashtra 400013',
-    location: {
-      type: 'Point',
-      coordinates: [72.8295, 18.9986] // [longitude, latitude]
-    },
-    fssaiLicense: '11521018000452',
-    openingHours: '10:00 AM - 11:30 PM',
-    createdAt: '2026-01-15',
-    isDemo: true,
-    isProfileComplete: true
-  },
-  shelter: {
-    id: 'user-shel-202',
-    name: 'Priya Sharma',
-    email: 'info@anandamfoundation.org',
-    role: 'shelter',
-    organizationName: 'Anandam Food Relief Shelter',
-    phone: '+91 99302 77810',
-    address: 'Plot 18, Near King Circle Railway Station, Matunga, Mumbai 400019',
-    location: {
-      type: 'Point',
-      coordinates: [72.8561, 19.0269]
-    },
-    ngoRegistration: 'NGO-MH-2022-0941',
-    beneficiaryCount: '150-200 daily meals',
-    vehicleAvailable: true,
-    operatingHours: '08:00 AM - 10:00 PM',
-    darpanId: 'MH/2022/0319482',
-    fssaiRegistration: '21522023000812',
-    storageFacilities: 'Commercial Cold Room (4°C) & Insulated Hot Cambros',
-    serviceRadius: '12 km coverage across Central & South Mumbai',
-    createdAt: '2026-02-01',
-    isDemo: true,
-    isProfileComplete: true
-  }
-};
+export const DEMO_USERS = {};
 
 export const AuthProvider = ({ children }) => {
-  // Synchronously initialize user from localStorage if present
-  const [user, setUser] = useState(() => {
-    try {
-      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('mealmitra_user') : null;
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.role === 'restaurant' && parsed.id === DEMO_USERS.restaurant.id && !parsed.location) {
-          parsed.location = DEMO_USERS.restaurant.location;
-        }
-        if (parsed.role === 'shelter' && parsed.id === DEMO_USERS.shelter.id && !parsed.location) {
-          parsed.location = DEMO_USERS.shelter.location;
-        }
-        // Explicitly maintain isDemo flag on demo fixtures
-        if (parsed.id === DEMO_USERS.restaurant.id || parsed.id === DEMO_USERS.shelter.id) {
-          parsed.isDemo = true;
-          parsed.isProfileComplete = true;
-        }
-        return parsed;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  });
+  const [user, setUser] = useState(null);
 
   // Track initial Firebase session restoration and async action states
   const [authLoading, setAuthLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
-  const isDemoRef = useRef(Boolean(user?.isDemo));
-
-  // Sync isDemoRef whenever user changes
-  useEffect(() => {
-    isDemoRef.current = Boolean(user?.isDemo);
-  }, [user]);
 
   // Keep localStorage synchronized with active user state
   useEffect(() => {
@@ -117,12 +45,6 @@ export const AuthProvider = ({ children }) => {
     }
 
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      // If currently in an explicit demo session, Firebase null-events must not discard the demo user
-      if (isDemoRef.current && !firebaseUser) {
-        setAuthLoading(false);
-        return;
-      }
-
       if (firebaseUser) {
         try {
           // Fetch authoritative profile from MongoDB backend using Firebase ID token
@@ -169,10 +91,7 @@ export const AuthProvider = ({ children }) => {
           }
         }
       } else {
-        // No Firebase user and not demo: clear session
-        if (!isDemoRef.current) {
-          setUser(null);
-        }
+        setUser(null);
       }
 
       setAuthLoading(false);
@@ -357,37 +276,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   // ==========================================
-  // 5. Demo Login Isolation
-  // ==========================================
-  const loginDemo = (role) => {
-    // If a Firebase session exists when switching to demo, safely sign out first
-    if (auth && auth.currentUser) {
-      signOut(auth).catch((signOutErr) => {
-        console.warn('[AuthContext] Notice: signing out Firebase session before demo login:', signOutErr.message);
-      });
-    }
-
-    const template = DEMO_USERS[role] || DEMO_USERS.restaurant;
-    const demoUser = {
-      ...template,
-      isDemo: true,
-      isProfileComplete: true
-    };
-
-    isDemoRef.current = true;
-    setUser(demoUser);
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('mealmitra_user', JSON.stringify(demoUser));
-      }
-    } catch (e) {
-      console.error('[AuthContext] Storage error:', e);
-    }
-    return demoUser;
-  };
-
-  // ==========================================
-  // 6. User Profile Update (Local & Context)
+  // 5. User Profile Update (Local & Context)
   // ==========================================
   const updateProfile = (updates) => {
     setUser((prev) => {
@@ -400,33 +289,20 @@ export const AuthProvider = ({ children }) => {
   };
 
   // ==========================================
-  // 7. Logout
+  // 6. Logout
   // ==========================================
   const logout = async () => {
     setActionLoading(true);
     try {
-      if (user?.isDemo) {
-        // Demo session: clear state without Firebase network request
-        isDemoRef.current = false;
-        setUser(null);
-        if (typeof localStorage !== 'undefined') {
-          localStorage.removeItem('mealmitra_user');
-        }
-      } else {
-        // Real session: sign out of Firebase
-        if (auth && auth.currentUser) {
-          await signOut(auth);
-        }
-        isDemoRef.current = false;
-        setUser(null);
-        if (typeof localStorage !== 'undefined') {
-          localStorage.removeItem('mealmitra_user');
-        }
+      if (auth && auth.currentUser) {
+        await signOut(auth);
+      }
+      setUser(null);
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('mealmitra_user');
       }
     } catch (err) {
       console.error('[AuthContext] Error during logout:', err);
-      // Guarantee local session is purged even on error
-      isDemoRef.current = false;
       setUser(null);
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem('mealmitra_user');
@@ -452,11 +328,9 @@ export const AuthProvider = ({ children }) => {
         actionLoading,
         login,
         loginWithGoogle,
-        loginDemo,
         register,
         updateProfile,
-        logout,
-        DEMO_USERS
+        logout
       }}
     >
       {children}

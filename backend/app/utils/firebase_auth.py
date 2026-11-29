@@ -252,3 +252,16 @@ async def get_current_firebase_user(
         )
 
     return verify_firebase_id_token(auth_header.credentials)
+
+
+async def get_optional_firebase_user(
+    auth_header: Optional[HTTPAuthorizationCredentials] = Depends(security)
+) -> Optional[Dict[str, Any]]:
+    """
+    FastAPI dependency that extracts and verifies Bearer token if present.
+    If no Authorization header is provided, returns None without raising 401.
+    If an invalid token is provided, raises 401.
+    """
+    if not auth_header or not auth_header.credentials:
+        return None
+    return verify_firebase_id_token(auth_header.credentials)

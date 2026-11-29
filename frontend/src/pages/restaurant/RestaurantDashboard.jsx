@@ -26,9 +26,9 @@ export const RestaurantDashboard = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const ITEMS_PER_PAGE = 3;
 
-  const myDonations = donations.filter(
-    (d) => d.restaurantId === user?.id || user?.role === 'restaurant'
-  );
+  const myDonations = user?.id
+    ? donations.filter((d) => d.restaurantId === user.id)
+    : [];
 
   const availableCount = myDonations.filter((d) => d.status === 'available').length;
   const claimedCount = myDonations.filter((d) => d.status === 'claimed').length;
@@ -66,7 +66,7 @@ export const RestaurantDashboard = () => {
             <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm text-[#64748d] mt-1.5 font-light">
               <span className="flex items-center gap-1.5 text-[#64748d]">
                 <MapPin className="w-3.5 h-3.5 text-[#533afd] shrink-0" />
-                <span className="truncate max-w-xs sm:max-w-md">{user?.address || 'Mumbai, Maharashtra'}</span>
+                <span className="truncate max-w-xs sm:max-w-md">{user?.address || 'Address not configured'}</span>
               </span>
               <span className="text-[#e3e8ee]">•</span>
               <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium text-xs bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200/70 shadow-2xs">
@@ -108,7 +108,7 @@ export const RestaurantDashboard = () => {
               <CountUp to={totalMeals} duration={1.2} separator="," />
             </div>
             <p className="text-xs text-[#64748d] font-light flex items-center gap-1.5 truncate">
-              <span className="text-emerald-600 font-medium">+18%</span>
+              <span className="text-emerald-600 font-medium">Verified</span>
               <span>Nutritious meals & surplus</span>
             </p>
           </SpotlightCard>

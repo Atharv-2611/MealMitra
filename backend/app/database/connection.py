@@ -1,4 +1,5 @@
 import os
+import atexit
 import logging
 from urllib.parse import urlsplit
 from typing import Optional, Any
@@ -78,6 +79,51 @@ def validate_database_config(mode: Any = _CONFIG_DEFAULT, raw_env_db: Any = _CON
 MONGODB_URL = os.getenv("MONGODB_URL", "mongodb://localhost:27017")
 DATABASE_NAME = validate_database_config()
 
+
+def is_fail_fast_enabled() -> bool:
+    """
+    Returns True if the backend is configured to fail fast on database unavailability.
+    Enforced when MEALMITRA_MODE is 'production' or FAIL_FAST_ON_DB_DISCONNECT is 'true'.
+    """
+    mode = os.getenv("MEALMITRA_MODE", "").strip().lower()
+    fail_fast_env = os.getenv("FAIL_FAST_ON_DB_DISCONNECT", "").strip().lower()
+    return mode == "production" or fail_fast_env in ("true", "1", "yes")
+
+
+def check_fail_fast_db(detail: str = "Database service temporarily unavailable. Please retry shortly."):
+    """
+    If fail-fast mode is active (e.g. MEALMITRA_MODE=production) and MongoDB connection is unavailable,
+    raises HTTPException 503 Service Unavailable instead of silently falling back to in-memory storage.
+    """
+    if is_fail_fast_enabled():
+        if get_db() is None or not check_database_connection():
+            from fastapi import HTTPException, status
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=detail
+            )
+
+
+def fail_fast_on_exception(e: Exception, detail: str = "Database service temporarily unavailable. Please retry shortly."):
+    """
+    When an active database operation fails during a request, immediately raises
+    HTTPException 503 Service Unavailable rather than silently swallowing the error
+    or falling back to in-memory fixtures.
+    """
+    from fastapi import HTTPException, status
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=detail
+    )
+
+
+# If module is reloaded and an unclosed client exists in globals, close it safely first
+if "client" in globals() and globals()["client"] is not None:
+    try:
+        globals()["client"].close()
+    except Exception:
+        pass
+
 client = None
 db = None
 is_connected = False
@@ -108,7 +154,11 @@ try:
         try:
             db[coll_name].create_index(index_spec, **index_kwargs)
         except Exception as idx_err:
-            logger.debug("Index notice for %s %s: %s", coll_name, index_spec, idx_err)
+            if is_fail_fast_enabled():
+                logger.error("Required database index initialization failed on %s %s: %s", coll_name, index_spec, idx_err)
+                raise RuntimeError(f"Required database index initialization failed on {coll_name} {index_spec}: {idx_err}")
+            else:
+                logger.debug("Index notice for %s %s: %s", coll_name, index_spec, idx_err)
 
     # Safely verify no duplicate non-null IDs exist before creating unique index on donations.id
     try:
@@ -195,12 +245,16 @@ except (ConnectionFailure, ServerSelectionTimeoutError, Exception) as e:
 
 
 def check_database_connection():
+    global is_connected
     if client is not None:
         try:
             client.admin.command("ping")
+            is_connected = True
             return True
         except Exception:
+            is_connected = False
             return False
+    is_connected = False
     return False
 
 
@@ -210,3 +264,27 @@ def get_db():
 
 def get_client():
     return client
+
+
+def close_database_connection() -> None:
+    """
+    Safely and idempotently closes the global MongoClient connection and resets connection state.
+    Safe to call multiple times, when client is None, or when client is already closed.
+    """
+    global client, db, is_connected
+    if client is not None:
+        try:
+            client.close()
+            logger.info("Closed MongoDB client connection.")
+        except Exception as e:
+            logger.warning("Error closing MongoDB client: %s", e)
+        finally:
+            client = None
+            db = None
+            is_connected = False
+    else:
+        is_connected = False
+
+
+# Register cleanup at Python process exit for standalone test runs and scripts
+atexit.register(close_database_connection)

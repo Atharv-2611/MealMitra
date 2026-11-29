@@ -1,3 +1,4 @@
+import copy
 import math
 import uuid
 import logging
@@ -6,8 +7,14 @@ from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pymongo import ReturnDocument
 
-from app.database.connection import get_db, check_database_connection
-from app.utils.firebase_auth import get_current_firebase_user
+from app.database.connection import (
+    get_db,
+    check_database_connection,
+    check_fail_fast_db,
+    fail_fast_on_exception,
+    is_fail_fast_enabled
+)
+from app.utils.firebase_auth import get_current_firebase_user, get_optional_firebase_user
 from app.utils.crypto import (
     generate_pickup_pin,
     compute_pin_hmac,
@@ -30,35 +37,8 @@ logger = logging.getLogger("mealmitra.donations")
 
 router = APIRouter()
 
-# In-memory fallback fixture list for offline testing / fallback mode
-_FALLBACK_DONATIONS: List[Dict[str, Any]] = [
-    {
-        "id": "DON-2026-081",
-        "restaurantId": "user-rest-101",
-        "restaurantName": "The Royal Kitchen & Caterers",
-        "foodName": "Paneer Butter Masala & Steamed Basmati Rice",
-        "category": "Cooked Meals",
-        "dietary": "Vegetarian",
-        "quantity": 45.0,
-        "unit": "meals",
-        "description": "Freshly prepared corporate catering surplus in insulated containers.",
-        "preparedAt": "2026-11-20T13:30:00Z",
-        "expiresAt": "2026-11-30T23:30:00Z",
-        "pickupAddress": "42 Senapati Bapat Marg, Lower Parel, Mumbai, Maharashtra 400013",
-        "pickupLocation": {
-            "type": "Point",
-            "coordinates": [72.8295, 18.9986]
-        },
-        "pickupInstructions": "Report to kitchen dispatch dock Gate 2.",
-        "freshnessDeclaration": True,
-        "status": "available",
-        "claimedBy": None,
-        "claimedAt": None,
-        "completedAt": None,
-        "cancellationReason": None,
-        "createdAt": "2026-11-20T14:00:00Z"
-    }
-]
+# In-memory fallback fixture list strictly used for isolated testing
+_FALLBACK_DONATIONS: List[Dict[str, Any]] = []
 
 
 def _get_utc_now_iso() -> str:
@@ -66,10 +46,86 @@ def _get_utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _sanitize_donation(doc: Dict[str, Any]) -> Dict[str, Any]:
+def _is_donor_restaurant(
+    doc: Dict[str, Any],
+    caller_uid: Optional[str],
+    user_profile: Optional[Dict[str, Any]] = None,
+    db: Any = None
+) -> bool:
+    """
+    Authoritatively checks if the caller is the donor restaurant that owns the donation.
+    Accounts for Firebase UID, profile ID, restaurantId, and database-resolved UIDs.
+    """
+    if not caller_uid or not doc:
+        return False
+    rest_id = doc.get("restaurantId")
+    if not rest_id:
+        return False
+    if rest_id == caller_uid:
+        return True
+    if user_profile:
+        for k in ("id", "uid", "restaurantId", "userId"):
+            val = user_profile.get(k)
+            if val and val == rest_id:
+                return True
+    if db is not None:
+        try:
+            resolved_uid = resolve_firebase_uid(rest_id, role="restaurant", db=db)
+            if resolved_uid and resolved_uid == caller_uid:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _is_claiming_shelter(
+    doc: Dict[str, Any],
+    caller_uid: Optional[str],
+    user_profile: Optional[Dict[str, Any]] = None,
+    db: Any = None
+) -> bool:
+    """
+    Authoritatively checks if the caller is the shelter that reserved/claimed the donation.
+    Accounts for Firebase UID, profile ID, shelterId, and database-resolved UIDs.
+    """
+    if not caller_uid or not doc:
+        return False
+    claimed_by = doc.get("claimedBy")
+    if not claimed_by or not isinstance(claimed_by, dict):
+        return False
+    shelter_id = claimed_by.get("shelterId")
+    if not shelter_id:
+        return False
+    if shelter_id == caller_uid:
+        return True
+    if user_profile:
+        for k in ("id", "uid", "shelterId", "userId"):
+            val = user_profile.get(k)
+            if val and val == shelter_id:
+                return True
+    if db is not None:
+        try:
+            resolved_uid = resolve_firebase_uid(shelter_id, role="shelter", db=db)
+            if resolved_uid and resolved_uid == caller_uid:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _sanitize_donation(
+    doc: Dict[str, Any],
+    caller_uid: Optional[str] = None,
+    user_profile: Optional[Dict[str, Any]] = None,
+    is_donor: bool = False,
+    is_claimant: bool = False,
+    db: Any = None
+) -> Dict[str, Any]:
     """
     Strips internal cryptographic hashes, salts, nonces, ciphertexts,
     and attempt counters from donation documents before returning them in API responses.
+    Preserves claimant contact details for the owning restaurant and claiming shelter,
+    while strictly masking them for public or unrelated viewers.
     """
     clean = dict(doc)
     if "_id" in clean:
@@ -89,9 +145,22 @@ def _sanitize_donation(doc: Dict[str, Any]) -> Dict[str, Any]:
         "pin",
         # Legacy fields if present in older documents
         "pinHash",
-        "claimantPinCipher"
+        "claimantPinCipher",
+        "claimSessionId"
     ]:
         clean.pop(internal_field, None)
+
+    # For public or non-owner viewers, sanitize private contact details from claimedBy subdocument
+    if clean.get("claimedBy"):
+        if not is_donor and not is_claimant and caller_uid:
+            is_donor = _is_donor_restaurant(clean, caller_uid, user_profile, db=db)
+            is_claimant = _is_claiming_shelter(clean, caller_uid, user_profile, db=db)
+
+        if not is_donor and not is_claimant:
+            safe_claim = dict(clean["claimedBy"])
+            safe_claim.pop("contactPhone", None)
+            safe_claim.pop("notes", None)
+            clean["claimedBy"] = safe_claim
 
     return clean
 
@@ -118,18 +187,35 @@ def _get_user_profile(user_uid: str) -> Dict[str, Any]:
     """
     db = get_db()
     if db is not None and check_database_connection():
-        profile = db["users"].find_one({
-            "$or": [
-                {"id": user_uid},
-                {"uid": user_uid}
-            ]
-        })
-        if profile:
-            return profile
+        try:
+            profile = db["users"].find_one({
+                "$or": [
+                    {"id": user_uid},
+                    {"uid": user_uid}
+                ]
+            })
+            if not profile:
+                for coll in ["restaurants", "shelters"]:
+                    profile = db[coll].find_one({"id": user_uid})
+                    if profile:
+                        break
+            if profile:
+                return profile
+        except Exception as e:
+            logger.error("Database error in _get_user_profile: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
+
+    check_fail_fast_db()
 
     # Fallback lookup in memory
     from app.routes.auth import _FALLBACK_USERS
-    if user_uid in _FALLBACK_USERS:
+    if not is_fail_fast_enabled() and user_uid in _FALLBACK_USERS:
         return _FALLBACK_USERS[user_uid]
 
     raise HTTPException(
@@ -249,13 +335,22 @@ def create_donation(
             db["donations"].insert_one(dict(doc))
         except Exception as e:
             logger.error("Failed to insert donation into MongoDB: %s", e)
+            fail_fast_on_exception(e)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Database error while publishing donation."
             )
+    else:
+        check_fail_fast_db()
 
-    _FALLBACK_DONATIONS.insert(0, doc)
-    return _sanitize_donation(doc)
+    if not is_fail_fast_enabled():
+        _FALLBACK_DONATIONS.insert(0, doc)
+        return _sanitize_donation(doc)
+
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Database service temporarily unavailable."
+    )
 
 
 # ==========================================
@@ -295,7 +390,20 @@ def get_nearby_donations(
             results = [_sanitize_donation(d) for d in cursor]
             return results
         except Exception as e:
-            logger.debug("MongoDB nearby search error: %s, falling back to calculation", e)
+            logger.error("MongoDB nearby search error: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
+
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
+        )
 
     # In-memory Haversine fallback calculation
     nearby_results = []
@@ -319,49 +427,123 @@ def list_donations(
     restaurant_id: Optional[str] = Query(None, description="Filter by restaurant ID"),
     status_filter: Optional[str] = Query(None, description="Filter by status (e.g. available, claimed, picked_up)"),
     category: Optional[str] = Query(None, description="Filter by category"),
-    dietary: Optional[str] = Query(None, description="Filter by dietary standard")
+    dietary: Optional[str] = Query(None, description="Filter by dietary standard"),
+    auth_user: Optional[Dict[str, Any]] = Depends(get_optional_firebase_user)
 ):
     """
-    List food donations.
-    Expired donations are excluded from 'available' listings.
-    Internal PIN hashes and security metadata are never exposed.
+    List food donations with strict tenant isolation and role-based authorization.
+    - Public visitors & shelters can browse available, unexpired donations only.
+    - Authenticated shelters requesting private statuses or manipulating parameters receive HTTP 403.
+    - Authenticated restaurants can view and manage their own donations across statuses.
+    - Restaurants are strictly forbidden from viewing another restaurant's donations (HTTP 403).
+    - Unauthenticated callers cannot query private management statuses (HTTP 401).
+    - Cryptographic PIN hashes, salts, and nonces are never exposed.
     """
     now_iso = _get_utc_now_iso()
+    caller_uid = auth_user.get("uid") if auth_user else None
+    caller_profile = None
+    caller_role = None
+    caller_rest_id = None
+
+    if caller_uid:
+        try:
+            caller_profile = _get_user_profile(caller_uid)
+            caller_role = caller_profile.get("role")
+            if caller_role == "restaurant":
+                caller_rest_id = str(caller_profile.get("id") or caller_uid)
+        except HTTPException as http_err:
+            if http_err.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+                raise
+            # If 403 (unregistered profile), user is treated as unauthenticated public
+            caller_profile = None
+            caller_role = None
 
     db = get_db()
+
+    # Enforce role-based tenant isolation rules:
+    if caller_role == "restaurant":
+        # Authenticated Restaurant:
+        # Can access all statuses belonging to its own restaurant.
+        # Cannot access another restaurant's records.
+        if restaurant_id and restaurant_id != caller_rest_id and restaurant_id != caller_uid:
+            if not _is_donor_restaurant({"restaurantId": restaurant_id}, caller_uid, caller_profile, db=db):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Forbidden: You are not authorized to view or manage another restaurant's donations."
+                )
+
+        target_rest_id = caller_rest_id
+        effective_status = status_filter if status_filter else "all"
+    elif caller_role == "shelter":
+        # Authenticated Shelter:
+        # Can only browse available, unexpired donations through the general listing endpoint.
+        # Cannot request private statuses (claimed, picked_up, cancelled, all).
+        if status_filter and status_filter != "available":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Shelters can only browse available donations through the general listing endpoint."
+            )
+        effective_status = "available"
+        target_rest_id = restaurant_id  # Allowed to filter available donations by restaurant
+    else:
+        # Unauthenticated / unregistered:
+        # Can only browse available, unexpired donations.
+        if status_filter and status_filter != "available":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to view non-public donation management records."
+            )
+        effective_status = "available"
+        target_rest_id = restaurant_id  # Allowed to filter available donations by restaurant
+
     if db is not None and check_database_connection():
         try:
             query: Dict[str, Any] = {}
-            if restaurant_id:
-                query["restaurantId"] = restaurant_id
+            if target_rest_id:
+                query["restaurantId"] = target_rest_id
             if category:
                 query["category"] = category
             if dietary:
                 query["dietary"] = dietary
 
-            if status_filter == "available":
+            if effective_status == "available":
                 query["status"] = "available"
                 query["expiresAt"] = {"$gt": now_iso}
-            elif status_filter and status_filter != "all":
-                query["status"] = status_filter
+            elif effective_status and effective_status != "all":
+                query["status"] = effective_status
 
             cursor = db["donations"].find(query).sort("createdAt", -1).limit(100)
             results = []
             for item in cursor:
                 # If item is marked available but expired, update or hide from available
                 if item.get("status") == "available" and item.get("expiresAt", "") <= now_iso:
-                    if status_filter == "available":
+                    if effective_status == "available":
                         continue
                     item["status"] = "expired"
-                results.append(_sanitize_donation(item))
+                results.append(_sanitize_donation(item, caller_uid=caller_uid, user_profile=caller_profile, db=db))
             return results
+        except HTTPException:
+            raise
         except Exception as e:
-            logger.debug("Database error in list_donations: %s", e)
+            logger.error("Database error in list_donations: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
+
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
+        )
 
     # In-memory fallback
     res = []
     for d in _FALLBACK_DONATIONS:
-        if restaurant_id and d.get("restaurantId") != restaurant_id:
+        if target_rest_id and d.get("restaurantId") != target_rest_id:
             continue
         if category and d.get("category") != category:
             continue
@@ -370,43 +552,159 @@ def list_donations(
 
         item = dict(d)
         if item.get("status") == "available" and item.get("expiresAt", "") <= now_iso:
-            if status_filter == "available":
+            if effective_status == "available":
                 continue
             item["status"] = "expired"
-        elif status_filter and status_filter != "all" and item.get("status") != status_filter:
+        elif effective_status and effective_status != "all" and item.get("status") != effective_status:
             continue
 
-        res.append(_sanitize_donation(item))
+        res.append(_sanitize_donation(item, caller_uid=caller_uid, user_profile=caller_profile))
     return res
 
 
-@router.get("/{donation_id}", response_model=DonationResponse)
-def get_donation(donation_id: str):
+@router.get("/impact-stats")
+def get_public_impact_stats():
     """
-    Retrieve a single food donation by ID.
-    Expired available donations are reported as expired.
-    Internal PIN hashes and security keys are stripped.
+    Public platform impact metrics genuinely aggregated from database records.
+    Counts completed ('picked_up') donations for impact calculations.
+    Returns 0 when the platform has no data.
     """
     now_iso = _get_utc_now_iso()
-
     db = get_db()
     if db is not None and check_database_connection():
         try:
-            doc = db["donations"].find_one({"id": donation_id})
-            if doc:
-                if doc.get("status") == "available" and doc.get("expiresAt", "") <= now_iso:
-                    doc["status"] = "expired"
-                return _sanitize_donation(doc)
+            # 1. Sum meals and count for completed ('picked_up') donations only
+            pipeline = [
+                {"$match": {"status": "picked_up"}},
+                {"$group": {"_id": None, "totalMeals": {"$sum": "$quantity"}, "count": {"$sum": 1}}}
+            ]
+            res = list(db["donations"].aggregate(pipeline))
+            meals_saved = int(res[0]["totalMeals"]) if res else 0
+            completed_count = int(res[0]["count"]) if res else 0
+
+            # 2. Count registered partner kitchens
+            kitchens_count = db["users"].count_documents({"role": "restaurant"})
+            if kitchens_count == 0:
+                kitchens_count = db["restaurants"].count_documents({})
+
+            # 3. Count verified shelters
+            shelters_count = db["users"].count_documents({"role": "shelter"})
+            if shelters_count == 0:
+                shelters_count = db["shelters"].count_documents({})
+
+            # 4. Count active available listings
+            active_count = db["donations"].count_documents({
+                "status": "available",
+                "expiresAt": {"$gt": now_iso}
+            })
+
+            return {
+                "mealsSaved": meals_saved,
+                "completedDonations": completed_count,
+                "partnerKitchens": kitchens_count,
+                "verifiedShelters": shelters_count,
+                "activeListings": active_count
+            }
         except Exception as e:
-            logger.debug("Database error in get_donation: %s", e)
+            logger.error("Database error in get_public_impact_stats: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
 
-    for d in _FALLBACK_DONATIONS:
-        if d.get("id") == donation_id:
-            item = dict(d)
-            if item.get("status") == "available" and item.get("expiresAt", "") <= now_iso:
-                item["status"] = "expired"
-            return _sanitize_donation(item)
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
+        )
 
+    # In-memory fallback
+    completed = [d for d in _FALLBACK_DONATIONS if d.get("status") == "picked_up"]
+    return {
+        "mealsSaved": sum(int(d.get("quantity") or 0) for d in completed),
+        "completedDonations": len(completed),
+        "partnerKitchens": len(set(d.get("restaurantId") for d in _FALLBACK_DONATIONS if d.get("restaurantId"))),
+        "verifiedShelters": len(set(d.get("claimedBy", {}).get("shelterId") for d in completed if d.get("claimedBy"))),
+        "activeListings": len([d for d in _FALLBACK_DONATIONS if d.get("status") == "available"])
+    }
+
+
+@router.get("/{donation_id}", response_model=DonationResponse)
+def get_donation(
+    donation_id: str,
+    auth_user: Optional[Dict[str, Any]] = Depends(get_optional_firebase_user)
+):
+    """
+    Retrieve a single food donation by ID with strict privacy protections.
+    - Public visitors & unrelated shelters can only retrieve available, unexpired donations.
+    - Inaccessible private records (claimed, picked_up, cancelled, or expired) return 404.
+    - The owning donor restaurant can retrieve its own records across all statuses.
+    - The claiming shelter can retrieve its own active claimed record for pickup coordination.
+    - Internal cryptographic PIN hashes, salts, and nonces are completely stripped.
+    """
+    now_iso = _get_utc_now_iso()
+    caller_uid = auth_user.get("uid") if auth_user else None
+    caller_profile = None
+
+    if caller_uid:
+        try:
+            caller_profile = _get_user_profile(caller_uid)
+        except HTTPException as http_err:
+            if http_err.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+                raise
+            caller_profile = None
+
+    db = get_db()
+    doc = None
+    if db is not None and check_database_connection():
+        try:
+            doc = db["donations"].find_one({"id": donation_id})
+        except Exception as e:
+            logger.error("Database error in get_donation: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
+
+    if doc is None and not is_fail_fast_enabled():
+        for d in _FALLBACK_DONATIONS:
+            if d.get("id") == donation_id:
+                doc = dict(d)
+                break
+
+    if not doc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Donation {donation_id} not found."
+        )
+
+    doc_status = doc.get("status")
+    is_expired = bool(doc.get("expiresAt", "") <= now_iso)
+    is_available_and_unexpired = (doc_status == "available" and not is_expired)
+
+    is_donor = _is_donor_restaurant(doc, caller_uid, caller_profile, db=db)
+    is_claimant = _is_claiming_shelter(doc, caller_uid, caller_profile, db=db)
+
+    # 1. Available and unexpired donations are publicly accessible
+    if is_available_and_unexpired:
+        return _sanitize_donation(doc, caller_uid=caller_uid, user_profile=caller_profile, db=db)
+
+    # 2. Private records: accessible ONLY to owning donor restaurant or claiming shelter
+    if is_donor:
+        if doc_status == "available" and is_expired:
+            doc["status"] = "expired"
+        return _sanitize_donation(doc, caller_uid=caller_uid, user_profile=caller_profile, is_donor=True, db=db)
+
+    if is_claimant:
+        return _sanitize_donation(doc, caller_uid=caller_uid, user_profile=caller_profile, is_claimant=True, db=db)
+
+    # 3. Unrelated or anonymous callers cannot retrieve private records (prefer 404 to avoid leaking existence)
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail=f"Donation {donation_id} not found."
@@ -442,8 +740,8 @@ def claim_donation(
 
     now_iso = _get_utc_now_iso()
     shelter_id = str(user_profile.get("id") or current_user["uid"])
-    shelter_name = str(user_profile.get("organizationName") or user_profile.get("name") or "Shelter Partner")
-    shelter_phone = str(user_profile.get("phone") or "+91 99999 99999")
+    shelter_name = str(user_profile.get("organizationName") or user_profile.get("name") or "").strip() or None
+    shelter_phone = str(user_profile.get("phone") or "").strip() or None
 
     # Generate cryptographically secure 4-digit PIN
     pickup_pin = generate_pickup_pin()
@@ -458,98 +756,117 @@ def claim_donation(
         "shelterId": shelter_id,
         "shelterName": shelter_name,
         "contactPhone": shelter_phone,
-        "notes": payload.pickupNotes.strip() if payload.pickupNotes else "Volunteer pickup assigned",
-        "expectedPickupTime": payload.estimatedArrival.strip() if payload.estimatedArrival else "30 minutes"
+        "notes": payload.pickupNotes.strip() if payload.pickupNotes else None,
+        "expectedPickupTime": payload.estimatedArrival.strip() if payload.estimatedArrival else None
     }
 
     db = get_db()
     if db is not None and check_database_connection():
-        # Check current donation existence
-        existing = db["donations"].find_one({"id": donation_id})
-        if not existing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Donation {donation_id} not found."
-            )
-
-        claim_session_id = f"cs-{uuid.uuid4().hex[:12]}"
-        # Atomic claim operation: only succeeds if status == "available" AND expiresAt > now_iso
-        update_doc = {
-            "$set": {
-                "status": "claimed",
-                "claimedBy": claimed_subdoc,
-                "claimedAt": now_iso,
-                "claimSessionId": claim_session_id,
-                "pinHmac": pin_hmac,
-                "pinSalt": salt,
-                "pinNonce": pin_nonce,
-                "pinCiphertext": pin_ciphertext,
-                "pinFailedAttempts": 0,
-                "maxPinAttempts": 5,
-                "pinVerified": False
-            }
-        }
-
-        updated = db["donations"].find_one_and_update(
-            {
-                "id": donation_id,
-                "status": "available",
-                "expiresAt": {"$gt": now_iso}
-            },
-            update_doc,
-            return_document=ReturnDocument.AFTER
-        )
-
-        if not updated:
-            # Re-fetch to provide precise HTTP 409 Conflict reason
-            current_state = db["donations"].find_one({"id": donation_id})
-            if not current_state:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Donation not found.")
-            if current_state.get("expiresAt", "") <= now_iso:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="This donation has expired and can no longer be claimed."
-                )
-            if current_state.get("status") != "available":
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Donation is no longer available (current status: {current_state.get('status')})."
-                )
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Donation claim conflict: batch was already reserved."
-            )
-
-        # Also update fallback state for parity
-        for i, item in enumerate(_FALLBACK_DONATIONS):
-            if item.get("id") == donation_id:
-                _FALLBACK_DONATIONS[i] = dict(updated)
-                break
-
-        # Dispatch claim notification to restaurant owner
         try:
-            rest_profile_id = updated.get("restaurantId")
-            rest_uid = resolve_firebase_uid(rest_profile_id, role="restaurant", db=db)
-            if rest_uid:
-                shelter_name = claimed_subdoc.get("shelterName") or "A registered shelter"
-                food_name = updated.get("foodName") or "food donation"
-                create_lifecycle_notification(
-                    recipient_uid=rest_uid,
-                    actor_uid=current_user["uid"],
-                    notif_type="claim",
-                    title="Donation Reserved",
-                    message=f"{shelter_name} has reserved your donation of '{food_name}'.",
-                    link="/restaurant/donations",
-                    donation_id=donation_id,
-                    idempotency_key=f"{donation_id}:claim:{claim_session_id}",
-                    db=db
+            # Check current donation existence
+            existing = db["donations"].find_one({"id": donation_id})
+            if not existing:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Donation {donation_id} not found."
                 )
-        except Exception as notif_err:
-            logger.warning("Failed to trigger claim notification for donation %s: %s", donation_id, notif_err)
 
-        response_dict = _sanitize_donation(updated)
-        response_dict["pickupPin"] = pickup_pin
-        return response_dict
+            claim_session_id = f"cs-{uuid.uuid4().hex[:12]}"
+            # Atomic claim operation: only succeeds if status == "available" AND expiresAt > now_iso
+            update_doc = {
+                "$set": {
+                    "status": "claimed",
+                    "claimedBy": claimed_subdoc,
+                    "claimedAt": now_iso,
+                    "claimSessionId": claim_session_id,
+                    "pinHmac": pin_hmac,
+                    "pinSalt": salt,
+                    "pinNonce": pin_nonce,
+                    "pinCiphertext": pin_ciphertext,
+                    "pinFailedAttempts": 0,
+                    "maxPinAttempts": 5,
+                    "pinVerified": False
+                }
+            }
+
+            updated = db["donations"].find_one_and_update(
+                {
+                    "id": donation_id,
+                    "status": "available",
+                    "expiresAt": {"$gt": now_iso}
+                },
+                update_doc,
+                return_document=ReturnDocument.AFTER
+            )
+
+            if not updated:
+                # Re-fetch to provide precise HTTP 409 Conflict reason
+                current_state = db["donations"].find_one({"id": donation_id})
+                if not current_state:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Donation not found.")
+                if current_state.get("expiresAt", "") <= now_iso:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="This donation has expired and can no longer be claimed."
+                    )
+                if current_state.get("status") != "available":
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Donation is no longer available (current status: {current_state.get('status')})."
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Donation claim conflict: batch was already reserved."
+                )
+
+            # Also update fallback state for parity in non-production
+            if not is_fail_fast_enabled():
+                for i, item in enumerate(_FALLBACK_DONATIONS):
+                    if item.get("id") == donation_id:
+                        _FALLBACK_DONATIONS[i] = dict(updated)
+                        break
+
+            # Dispatch claim notification to restaurant owner
+            try:
+                rest_profile_id = updated.get("restaurantId")
+                rest_uid = resolve_firebase_uid(rest_profile_id, role="restaurant", db=db)
+                if rest_uid:
+                    shelter_name = claimed_subdoc.get("shelterName") or "A registered shelter"
+                    food_name = updated.get("foodName") or "food donation"
+                    create_lifecycle_notification(
+                        recipient_uid=rest_uid,
+                        actor_uid=current_user["uid"],
+                        notif_type="claim",
+                        title="Donation Reserved",
+                        message=f"{shelter_name} has reserved your donation of '{food_name}'.",
+                        link="/restaurant/donations",
+                        donation_id=donation_id,
+                        idempotency_key=f"{donation_id}:claim:{claim_session_id}",
+                        db=db
+                    )
+            except Exception as notif_err:
+                logger.warning("Failed to trigger claim notification for donation %s: %s", donation_id, notif_err)
+
+            response_dict = _sanitize_donation(updated)
+            response_dict["pickupPin"] = pickup_pin
+            return response_dict
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Database error in claim_donation: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable. Please retry shortly."
+            )
+    else:
+        check_fail_fast_db()
+
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
+        )
 
     # In-memory atomic fallback claim
     for item in _FALLBACK_DONATIONS:
@@ -621,14 +938,29 @@ def get_claimant_pickup_pin(
     Decrypts the AES-256-GCM ciphertext using the server encryption key and authenticated AAD.
     """
     user_profile = _get_user_profile(current_user["uid"])
+    if user_profile.get("role") != "shelter":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only shelters can retrieve pickup PINs."
+        )
     shelter_id = str(user_profile.get("id") or current_user["uid"])
 
     doc = None
     db = get_db()
     if db is not None and check_database_connection():
-        doc = db["donations"].find_one({"id": donation_id})
+        try:
+            doc = db["donations"].find_one({"id": donation_id})
+        except Exception as e:
+            logger.error("Database error in get_claimant_pickup_pin: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
 
-    if doc is None:
+    if doc is None and not is_fail_fast_enabled():
         for d in _FALLBACK_DONATIONS:
             if d.get("id") == donation_id:
                 doc = d
@@ -637,10 +969,8 @@ def get_claimant_pickup_pin(
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Donation not found.")
 
-    claimant_uid = doc.get("claimedBy", {}).get("shelterId") if doc.get("claimedBy") else None
-
     # Strict authorization: only the claiming shelter can retrieve the PIN
-    if claimant_uid != shelter_id and claimant_uid != current_user["uid"]:
+    if not _is_claiming_shelter(doc, current_user["uid"], user_profile, db=db):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You are not authorized to view the pickup PIN for this donation."
@@ -707,9 +1037,19 @@ def verify_pickup(
     db = get_db()
     doc = None
     if db is not None and check_database_connection():
-        doc = db["donations"].find_one({"id": donation_id})
+        try:
+            doc = db["donations"].find_one({"id": donation_id})
+        except Exception as e:
+            logger.error("Database error in cancel_donation find: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
 
-    if doc is None:
+    if doc is None and not is_fail_fast_enabled():
         for d in _FALLBACK_DONATIONS:
             if d.get("id") == donation_id:
                 doc = d
@@ -719,7 +1059,7 @@ def verify_pickup(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Donation not found.")
 
     # Ownership check: donor restaurant must match
-    if doc.get("restaurantId") != restaurant_id and doc.get("restaurantId") != current_user["uid"]:
+    if not _is_donor_restaurant(doc, current_user["uid"], user_profile, db=db):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the donor restaurant owner can verify pickup for this donation."
@@ -768,16 +1108,24 @@ def verify_pickup(
     # --- CASE A: Incorrect PIN ---
     if not is_valid:
         if db is not None and check_database_connection():
-            # Atomic conditional increment: only increment if still below max_attempts
-            failed_update = db["donations"].find_one_and_update(
-                {
-                    "id": donation_id,
-                    "status": "claimed",
-                    "pinFailedAttempts": {"$lt": max_attempts}
-                },
-                {"$inc": {"pinFailedAttempts": 1}},
-                return_document=ReturnDocument.AFTER
-            )
+            try:
+                # Atomic conditional increment: only increment if still below max_attempts
+                failed_update = db["donations"].find_one_and_update(
+                    {
+                        "id": donation_id,
+                        "status": "claimed",
+                        "pinFailedAttempts": {"$lt": max_attempts}
+                    },
+                    {"$inc": {"pinFailedAttempts": 1}},
+                    return_document=ReturnDocument.AFTER
+                )
+            except Exception as e:
+                logger.error("Database error during failed PIN increment: %s", e)
+                fail_fast_on_exception(e)
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Database service temporarily unavailable. Please retry shortly."
+                )
             if not failed_update:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -785,6 +1133,12 @@ def verify_pickup(
                 )
             new_attempts = failed_update["pinFailedAttempts"]
         else:
+            check_fail_fast_db()
+            if is_fail_fast_enabled():
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Database service temporarily unavailable."
+                )
             doc["pinFailedAttempts"] = failed_attempts + 1
             new_attempts = doc["pinFailedAttempts"]
 
@@ -812,18 +1166,34 @@ def verify_pickup(
     }
 
     if db is not None and check_database_connection():
-        # Atomic transition: only succeeds if status == 'claimed' and pinFailedAttempts < max_attempts
-        updated = db["donations"].find_one_and_update(
-            {
-                "id": donation_id,
-                "status": "claimed",
-                "pinFailedAttempts": {"$lt": max_attempts}
-            },
-            {"$set": update_fields},
-            return_document=ReturnDocument.AFTER
-        )
+        try:
+            # Atomic transition: only succeeds if status == 'claimed' and pinFailedAttempts < max_attempts
+            updated = db["donations"].find_one_and_update(
+                {
+                    "id": donation_id,
+                    "status": "claimed",
+                    "pinFailedAttempts": {"$lt": max_attempts}
+                },
+                {"$set": update_fields},
+                return_document=ReturnDocument.AFTER
+            )
+        except Exception as e:
+            logger.error("Database error during verify_pickup update: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable. Please retry shortly."
+            )
         if not updated:
-            cur = db["donations"].find_one({"id": donation_id})
+            try:
+                cur = db["donations"].find_one({"id": donation_id})
+            except Exception as e:
+                logger.error("Database error checking current status: %s", e)
+                fail_fast_on_exception(e)
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Database service temporarily unavailable."
+                )
             if cur and cur.get("pinFailedAttempts", 0) >= max_attempts:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -856,6 +1226,13 @@ def verify_pickup(
             logger.warning("Failed to trigger pickup_verified notification for donation %s: %s", donation_id, notif_err)
 
         return _sanitize_donation(updated)
+
+    check_fail_fast_db()
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
+        )
 
     # In-memory fallback
     doc.update(update_fields)
@@ -976,9 +1353,19 @@ def cancel_donation(
     db = get_db()
     doc = None
     if db is not None and check_database_connection():
-        doc = db["donations"].find_one({"id": donation_id})
+        try:
+            doc = db["donations"].find_one({"id": donation_id})
+        except Exception as e:
+            logger.error("Database error in cancel_donation find: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
 
-    if doc is None:
+    if doc is None and not is_fail_fast_enabled():
         for d in _FALLBACK_DONATIONS:
             if d.get("id") == donation_id:
                 doc = d
@@ -999,9 +1386,8 @@ def cancel_donation(
             detail="This donation has already been cancelled."
         )
 
-    is_donor = (doc.get("restaurantId") == caller_id or doc.get("restaurantId") == current_user["uid"])
-    claimant_uid = doc.get("claimedBy", {}).get("shelterId") if doc.get("claimedBy") else None
-    is_claimant = (claimant_uid == caller_id or claimant_uid == current_user["uid"])
+    is_donor = _is_donor_restaurant(doc, current_user["uid"], user_profile, db=db)
+    is_claimant = _is_claiming_shelter(doc, current_user["uid"], user_profile, db=db)
 
     if not is_donor and not is_claimant:
         raise HTTPException(
@@ -1048,14 +1434,36 @@ def cancel_donation(
             "cancellationReason": reason
         }
 
+    cancel_filter = {
+        "id": donation_id,
+        "status": doc.get("status")
+    }
+
+    if doc.get("status") == "claimed":
+        cancel_filter["claimSessionId"] = doc.get("claimSessionId")
+        cancel_filter["claimedBy.shelterId"] = (
+            doc.get("claimedBy") or {}
+        ).get("shelterId")
+
     if db is not None and check_database_connection():
-        updated = db["donations"].find_one_and_update(
-            {"id": donation_id},
-            {"$set": update_fields},
-            return_document=ReturnDocument.AFTER
-        )
+        try:
+            updated = db["donations"].find_one_and_update(
+                cancel_filter,
+                {"$set": update_fields},
+                return_document=ReturnDocument.AFTER
+            )
+        except Exception as e:
+            logger.error("Database error during cancel_donation update: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable. Please retry shortly."
+            )
         if not updated:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Donation not found.")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Donation state changed. Please refresh and try again."
+            )
 
         _dispatch_cancellation_notification(
             old_doc=doc,
@@ -1068,13 +1476,39 @@ def cancel_donation(
         )
         return _sanitize_donation(updated)
 
+    check_fail_fast_db()
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
+        )
+
     # In-memory fallback
+    if doc.get("status") != cancel_filter.get("status"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Donation state changed. Please refresh and try again."
+        )
+    if cancel_filter.get("status") == "claimed":
+        if doc.get("claimSessionId") != cancel_filter.get("claimSessionId"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Donation state changed. Please refresh and try again."
+            )
+        cur_shelter = (doc.get("claimedBy") or {}).get("shelterId")
+        if cur_shelter != cancel_filter.get("claimedBy.shelterId"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Donation state changed. Please refresh and try again."
+            )
+
+    old_doc = copy.deepcopy(doc)
     doc.update(update_fields)
     _dispatch_cancellation_notification(
-        old_doc=doc,
+        old_doc=old_doc,
         new_doc=doc,
         is_donor=is_donor,
-        is_expired=(doc.get("expiresAt", "") <= now_iso) if not is_donor else False,
+        is_expired=(old_doc.get("expiresAt", "") <= now_iso) if not is_donor else False,
         reason=reason,
         actor_uid=current_user["uid"],
         db=None

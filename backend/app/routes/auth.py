@@ -4,7 +4,14 @@ from typing import Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from pymongo.errors import DuplicateKeyError, OperationFailure
 
-from app.database.connection import get_db, get_client, check_database_connection
+from app.database.connection import (
+    get_db,
+    get_client,
+    check_database_connection,
+    check_fail_fast_db,
+    fail_fast_on_exception,
+    is_fail_fast_enabled
+)
 from app.utils.firebase_auth import get_current_firebase_user
 from app.schemas.auth import UserRegisterRequest, UserProfileResponse
 
@@ -59,13 +66,22 @@ def register_user(
 
     if db is not None and check_database_connection():
         # 1. Duplicate Registration Check
-        existing_user = db["users"].find_one({
-            "$or": [
-                {"id": uid},
-                {"uid": uid},
-                {"email": normalized_email}
-            ]
-        })
+        try:
+            existing_user = db["users"].find_one({
+                "$or": [
+                    {"id": uid},
+                    {"uid": uid},
+                    {"email": normalized_email}
+                ]
+            })
+        except Exception as e:
+            logger.error("Database error during duplicate check: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable while checking account existence."
+            )
+
         if existing_user:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -119,6 +135,7 @@ def register_user(
                 )
             except Exception as e:
                 logger.error("Failed to insert into users collection: %s", e)
+                fail_fast_on_exception(e)
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Database error while saving user profile."
@@ -149,6 +166,7 @@ def register_user(
                         "Rollback failure: could not delete orphaned user %s from users: %s. System may have partial record.",
                         uid, rollback_err
                     )
+                fail_fast_on_exception(role_err)
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Registration partially failed. A compensating rollback was executed."
@@ -157,14 +175,22 @@ def register_user(
         # Clean document for response
         if "_id" in user_doc:
             del user_doc["_id"]
-        _FALLBACK_USERS[uid] = dict(user_doc)
+        if not is_fail_fast_enabled():
+            _FALLBACK_USERS[uid] = dict(user_doc)
         return user_doc
 
     # In-memory Fallback Mode
+    check_fail_fast_db()
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable. Please retry shortly."
+        )
+
     if uid in _FALLBACK_USERS or any(u.get("email") == normalized_email for u in _FALLBACK_USERS.values()):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Account with this email ({normalized_email}) or UID already exists in fallback registry."
+            detail=f"An account with this Firebase UID or email ({normalized_email}) is already registered."
         )
 
     _FALLBACK_USERS[uid] = dict(user_doc)
@@ -202,14 +228,25 @@ def get_current_user_profile(
                 return doc
         except Exception as e:
             logger.error("Error querying user profile from MongoDB: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
 
-    # Check fallback in-memory registry
-    if uid in _FALLBACK_USERS:
-        return _FALLBACK_USERS[uid]
-    if normalized_email:
-        for u in _FALLBACK_USERS.values():
-            if u.get("email") == normalized_email:
-                return u
+    # Fail fast if production or explicitly configured
+    check_fail_fast_db()
+
+    # Check fallback in-memory registry strictly in offline test mode
+    if not is_fail_fast_enabled():
+        if uid in _FALLBACK_USERS:
+            return _FALLBACK_USERS[uid]
+        if normalized_email:
+            for u in _FALLBACK_USERS.values():
+                if u.get("email") == normalized_email:
+                    return u
 
     # Standardized response reliably recognized by frontend
     raise HTTPException(

@@ -63,16 +63,9 @@ export const MyDonationsPage = () => {
   // Strict ownership filtering:
   // - Real authenticated restaurant: strictly matches d.restaurantId === user.id.
   //   Never uses fallback restaurant ID, and never uses permissive role-based conditions.
-  // - Demo user: isolated to demo restaurant ID fixtures ('user-rest-101') or user.id if demo.
-  const isDemoMode = Boolean(user?.isDemo);
-  const myDonations = donations.filter((d) => {
-    if (!d.restaurantId) return false;
-    if (isDemoMode) {
-      const demoRestId = user?.id || 'user-rest-101';
-      return d.restaurantId === demoRestId;
-    }
-    return Boolean(user?.id && d.restaurantId === user.id);
-  });
+  const myDonations = user?.id
+    ? donations.filter((d) => d.restaurantId === user.id)
+    : [];
 
   const query = searchQuery.trim().toLowerCase();
   const filteredDonations = myDonations.filter((item) => {

@@ -1447,15 +1447,99 @@ python backend/test_auth_suite.py
       - Lifecycle Notification Suite (`backend/test_lifecycle_notification_suite.py`): **17/17 tests passed in 37.41s**.
       - Donation Lifecycle Suite (`backend/test_donation_lifecycle_suite.py`): **29/29 tests passed in 41.48s**.
       - Authentication Suite (`backend/test_auth_suite.py`): **10/10 tests passed in 6.55s**.
-    - **Production Build (`npm run build`)**: **2636 modules transformed cleanly in 3.44s with 0 errors**.
+    - **Production Build (`npm run build`)**: **2636 modules transformed cleanly with 0 errors**.
+    - **Production Realism & Demo Cleanup (November 2026)**:
+      - **Phase 1 (Security & Tenant Isolation)**: Eliminated cross-tenant data leaks and fallback mock IDs (`user-rest-101`, `user-shel-202`) across `RestaurantDashboard`, `ShelterDashboard`, `MyDonationsPage`, `BrowseFoodPage`, `MyRequestsPage`, `RestaurantProfilePage`, and `ShelterProfilePage`. Filtered dashboard metrics strictly by authenticated user ID.
+      - **Phase 2 (Removal of Demo Subsystem)**: Removed demo login buttons from `LoginPage`, eliminated `loginDemo` and `DEMO_USERS` definitions from `AuthContext`, purged all mock fixture data (`INITIAL_DONATIONS`, `INITIAL_NOTIFICATIONS`), mock PINs (`4829`), and `localStorage` mock overrides from `DonationContext`. All operations now route through real backend APIs.
+      - **Phase 3 (Fabricated Information Removal & Real Ecosystem Stats)**: Replaced fake profiles with real synchronized profile data. Added `@router.get("/impact-stats")` to `donations.py` counting only completed (`picked_up`) rescues and verified partners from MongoDB. Updated `HomePage.jsx` to display real-time live metrics, live listings, and empty network readiness states (completely removing CO2 metric and mock simulation cards).
+      - **Phase 4 (Genuine Settings Functionality)**: Updated `SettingsPage.jsx` with real Firebase Auth password modification (`reauthenticateWithCredential` + `updatePassword`), Google Single Sign-On account guidance, and persistent notification preferences wired to backend `PUT /api/profile/{userId}/preferences`.
+      - **Phase 5 (Production Backend Reliability & Fail-Fast Gate)**: Implemented `check_fail_fast_db()` across all API routes (`auth.py`, `donations.py`, `notifications.py`, `profile.py`). In production mode (`MEALMITRA_MODE=production`), any MongoDB unavailability immediately returns `HTTP 503 Service Unavailable` rather than silently degrading into in-memory dictionaries.
+      - **Phase 6 (Production Cleanup Corrections - November 2026)**:
+        - **Backend Demo Profile Purge**: Emptied `_FALLBACK_PROFILES = {}` in `backend/app/routes/profile.py`, purging all fabricated individuals (Vikram Sethi, Priya Sharma), organizations (Royal Kitchen, Anandam Shelter), and mock contact details. Removed fabricated `"Partner Organization"` fallback responses; missing profiles return genuine `404 Not Found`. Purged `_FALLBACK_DONATIONS = []` in `donations.py`.
+        - **Secure Profile Retrieval**: `GET /api/profile/{user_id}` strictly requires valid Firebase authentication (`current_user = Depends(get_current_firebase_user)`). Cross-user access is blocked with `HTTP 403 Forbidden`. Nonexistent profiles return `HTTP 404 Not Found`. Updated `frontend/src/services/api.js` (`getRestaurantProfile`, `getShelterProfile`) to send `requiresAuth: true`.
+        - **Strict Database Fail-Fast & Exception Handling**: Added `fail_fast_on_exception(e)` to `connection.py`. Wrapped all MongoDB queries in `auth.py`, `donations.py`, `notifications.py`, and `profile.py` with `fail_fast_on_exception(e)` to prevent silent exception swallowing. In production mode (`MEALMITRA_MODE=production`), database disconnection or driver exceptions immediately return `HTTP 503 Service Unavailable` and completely block in-memory fallback stores (`_FALLBACK_PROFILES`, `_FALLBACK_USERS`, `_FALLBACK_DONATIONS`, `_FALLBACK_NOTIFICATIONS`).
+        - **Profile & Preference Persistence**: Verified genuine MongoDB write on `PUT /api/profile/{user_id}/preferences` and `PUT /api/profile/{user_id}/location` with strict ownership checks (`HTTP 403 Forbidden` on UID mismatch).
+        - **Production Security Test Suite (`backend/test_production_security_suite.py`)**: Added 9 comprehensive automated tests validating unauthenticated profile rejection (401), cross-user profile rejection (403), nonexistent profile rejection (404), cross-user profile update rejection (403), cross-user preference update rejection (403), MongoDB outage in production (503), MongoDB driver exceptions in production (503), in-memory fallback blocking in production (503/404), and successful authenticated persistence.
+        - **Full Regression Verification**: All 99 backend unit tests passed (100% success), all 11 standalone frontend suites passed (100% success), and frontend production build transformed 2636 modules in 32.28s with zero errors.
+      - **Phase 7 (Final Backend Reliability and Authorization Review - November 2026)**:
+        - **Fail-Fast Startup & Real-Time Live Status**:
+          - Synchronized `global is_connected` in `backend/app/database/connection.py` so `check_database_connection()` always reflects the latest live ping state.
+          - Updated `lifespan` in `backend/app/main.py`: in production mode (`MEALMITRA_MODE=production`), backend immediately fails fast and raises `RuntimeError` on startup if MongoDB Atlas is unreachable.
+          - Health endpoint `GET /health` explicitly reports `503 Service Unavailable` with `status: "unhealthy"` if database is down when fail-fast is enabled, preventing load balancers from routing traffic to a disconnected backend.
+          - Differentiated required index errors (critical, triggers fail-fast in production) from optional index duplicate key warnings. Redacted all connection credentials in logs.
+        - **Tenant Isolation & Authorization Hardening**:
+          - `backend/app/routes/donations.py`: Integrated `get_optional_firebase_user`: `list_donations` blocks Restaurant A from supplying or querying Restaurant B's `restaurant_id` (`HTTP 403 Forbidden`); queries without `restaurant_id` by authenticated restaurants automatically bind to caller's ID. Non-available donation statuses require authentication (`HTTP 401 Unauthorized`).
+          - Sanitization: Non-owners viewing claimed donations have private details (`contactPhone`, `notes`) stripped from `claimedBy`; cryptographic secrets and PIN values (`pinHmac`, `pinSalt`, `pinNonce`, `pinCiphertext`, `pickupPin`, `pinFailedAttempts`) are completely absent from all public donation schemas.
+          - Claiming & Verification Guards: Purged fake default shelter contacts (`+91 99999 99999`, `Shelter Partner`). PIN recovery (`GET /api/donations/{id}/pin`) strictly restricted to the registered shelter claimant (`HTTP 403`). Physical pickup verification (`POST /api/donations/{id}/verify-pickup`) strictly restricted to donor restaurant owner (`HTTP 403`). Cancellation (`POST /api/donations/{id}/cancel`) restricted to donor restaurant owner or claiming shelter (`HTTP 403`).
+        - **Database Error Resilience & True HTTP Semantics**:
+          - `backend/app/routes/auth.py`: Duplicate-check exception handling during registration now immediately raises `HTTP 503 Service Unavailable` instead of treating an error as `existing_user = None` (preventing accidental duplicate creation or downstream crashes).
+          - `backend/app/routes/profile.py`: Updating location (`PUT /api/profile/{id}/location`) or preferences (`PUT /api/profile/{id}/preferences`) verifies user existence prior to update; if record is missing or `matched_count == 0`, raises `HTTP 404 Not Found` (never inventing data). Database driver exceptions return `HTTP 503`.
+          - `backend/app/routes/donations.py` & `backend/app/routes/notifications.py`: All database driver failures in `claim_donation`, `verify_pickup`, `cancel_donation`, `get_donation`, and notification operations explicitly raise `HTTP 503 Service Unavailable`, never masking driver errors as misleading `404 Not Found`, `409 Conflict`, or `429 Too Many Requests`.
+        - **Automated Verification**:
+          - Production security test suite (`backend/test_production_security_suite.py`): 10/10 tests passed.
+          - Full backend test discovery suite (`python -m unittest discover -s backend -p "test_*.py"`): 100/100 tests passed.
+          - Standalone frontend test suites (`test_*.mjs`): 11/11 suites passed.
+          - Frontend production build (`npm --prefix frontend run build`): 2636 modules transformed cleanly with 0 errors.
+      - **Phase 8 (Final Donation Authorization and Database Reliability Review - November 2026)**:
+        - **Firebase Authentication on Frontend API Requests**:
+          - Updated Axios request interceptor in `frontend/src/services/api.js`: automatically attaches Firebase Bearer token whenever `auth.currentUser` exists (unless `config.skipAuth === true` or explicit demo session).
+          - Preserves genuinely public browsing for unauthenticated visitors (requests dispatched without Authorization header).
+          - Preserves explicit `requiresAuth: true` on protected operations (`createDonation`, `claimDonation`, `getPickupPin`, `verifyPickup`, `cancelDonation`).
+        - **Donation Listing Authorization (`list_donations` in `backend/app/routes/donations.py`)**:
+          - Unauthenticated callers: restricted strictly to available, unexpired donations. Any `status_filter` other than `"available"` returns `401 Unauthorized`. If `restaurant_id` is supplied, status is still strictly restricted to available/unexpired.
+          - Authenticated shelters: restricted strictly to available, unexpired donations in general browsing. Requesting private statuses (`status_filter=all` or `claimed`) returns `403 Forbidden`.
+          - Authenticated restaurants: can browse all donation statuses belonging strictly to their own restaurant. Querying another restaurant's `restaurant_id` returns `403 Forbidden`.
+        - **Single Donation Retrieval Privacy (`get_donation` in `backend/app/routes/donations.py`)**:
+          - Unauthenticated visitors and unrelated shelters can retrieve only available, unexpired donations (200).
+          - Owning donor restaurant can retrieve its own records across all statuses (200).
+          - Claiming shelter can retrieve its own active claimed record (200).
+          - Inaccessible private records (claimed, picked_up, cancelled, or expired) return `404 Not Found` for unrelated/anonymous callers to prevent leaking existence.
+        - **Authoritative Ownership Resolution & Contact Privacy**:
+          - Replaced loose ID comparisons in `donations.py` with authoritative helpers `_is_donor_restaurant` and `_is_claiming_shelter`. Resolves Firebase UID, profile ID, role collection ID, and database links.
+          - Hardened `resolve_firebase_uid` in `backend/app/utils/notifications.py` to verify that queried document matches `profile_or_role_id` before returning, defending against query leakage and mock collisions.
+          - Updated `_sanitize_donation`: preserves claimant contact phone for the owning restaurant and notes for the claiming shelter, while masking contact info for unrelated users and stripping all internal PIN and cryptographic fields (`pinHmac`, `pinSalt`, `pinNonce`, `pinCiphertext`, etc.).
+        - **Database Connection Ordering & Fail-Fast Hardening (`backend/app/database/connection.py`)**:
+          - Resolved module-level definition ordering: defined `is_fail_fast_enabled()`, `check_fail_fast_db()`, and `fail_fast_on_exception()` prior to MongoClient and index initialization to prevent `NameError`.
+          - Required index creation failures in production mode now explicitly raise `RuntimeError` on startup.
+          - `fail_fast_on_exception(e)` reliably raises `503 Service Unavailable` on database driver exceptions, preventing accidental in-memory fallback.
+        - **Cancellation & Claim Release Concurrency Hardening (`cancel_donation` in `backend/app/routes/donations.py`)**:
+          - Implemented conditional MongoDB compare-and-set updates in `cancel_donation`: constructed `cancel_filter` requiring original `status`, and for claimed donations, strict matching of `claimSessionId` and `claimedBy.shelterId`.
+          - If `find_one_and_update` returns `None` due to a concurrent state change, returns `HTTP 409 Conflict` with `"Donation state changed. Please refresh and try again."` instead of 404, preventing stale cancellations from overwriting active claims or completed handoffs.
+          - In-memory fallback branch now clones `old_doc = copy.deepcopy(doc)` before mutating `doc`, ensuring `_dispatch_cancellation_notification` receives accurate pre-mutation state for recipient resolution.
+        - **MongoDB Client Resource Cleanup & FastAPI Lifespan Integration (`backend/app/database/connection.py`, `backend/app/main.py`)**:
+          - Eliminated Python 3.14 `ResourceWarning: Unclosed MongoClient` emitted when module-level global client was not explicitly closed upon application shutdown or process exit.
+          - Implemented safe, idempotent `close_database_connection()` in `backend/app/database/connection.py` that closes `client`, resets `client = None`, `db = None`, `is_connected = False`, and catches network/socket teardown exceptions safely.
+          - Integrated cleanup into FastAPI lifespan (`lifespan(app: FastAPI)` in `backend/app/main.py`) via `try / finally: close_database_connection()`, guaranteeing client is closed upon server shutdown and on startup failures.
+          - Registered `atexit.register(close_database_connection)` for clean exit of standalone test runners and CLI scripts.
+          - Added reload guard in `connection.py` (`globals().get("client")`) and pre-reload cleanup in `test_15` to ensure `importlib.reload(conn_mod)` does not orphan open connections.
+          - Preserved shared module-level client across unit tests, with targeted test isolation in `backend/test_database_cleanup_suite.py` and `backend/test_e2e_safety_suite.py`.
+        - **Deployment-Readiness Audit & Cloud Hosting Configuration (Render + Vercel)**:
+          - **Backend Production CORS Enhancement (`backend/app/main.py`)**: Configured dynamic CORS supporting `CORS_ORIGINS` (comma-separated list of exact production domains, e.g. `https://mealmitra.vercel.app`) and optional `CORS_ORIGIN_REGEX` (for preview branch domains), while preserving local development origins (`localhost:5173`, `127.0.0.1:5173`, `localhost:3000`). If `CORS_ORIGIN_REGEX` is omitted, production CORS is restricted strictly to the exact domains in `CORS_ORIGINS`.
+          - **Frontend Single Page Application Routing (`frontend/vercel.json`)**: Added standard SPA rewrite rule (`"rewrites": [{"source": "/(.*)", "destination": "/"}]`) to prevent HTTP 404 on deep links and browser page refreshes on Vercel.
+          - **React Hook Rules Compliance (`frontend/src/context/DonationContext.jsx`)**: Replaced conditional `try/catch` invocation around `useAuth()` with unconditional `useContext(AuthContext)`, safely defaulting to `null` outside provider contexts and eliminating linter errors.
+        - **Verified Cloud Deployment Settings**:
+          - **Render (FastAPI Backend)**:
+            - Root Directory: `backend`
+            - Build Command: `pip install -r requirements.txt`
+            - Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+            - Health Check Path: `/health`
+            - Required Environment Variables: `MEALMITRA_MODE=production`, `MONGODB_URL`, `DATABASE_NAME=mealmitra`, `FIREBASE_PROJECT_ID=mealmitra-188e2`, `PIN_ENCRYPTION_KEY`, `PIN_HMAC_KEY`, `CORS_ORIGINS` (optional: `CORS_ORIGIN_REGEX`, `FAIL_FAST_ON_DB_DISCONNECT=true`).
+          - **Vercel (React + Vite Frontend)**:
+            - Root Directory: `frontend`
+            - Build Command: `npm run build`
+            - Output Directory: `dist`
+            - Install Command: `npm install`
+            - Required Environment Variables: `VITE_API_URL=https://<your-render-app>.onrender.com/api`, `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`.
+            - Optional Environment Variables: `VITE_FIREBASE_STORAGE_BUCKET` (from Firebase Console), `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_MEASUREMENT_ID`.
+          - **Firebase Console Manual Configuration**: Add Vercel deployment domain to **Authentication -> Settings -> Authorized Domains**.
+        - **Automated Verification**:
+          - Dedicated MongoDB cleanup suite (`backend/test_database_cleanup_suite.py`): **6/6 passed**.
+          - Donation Lifecycle Suite (`backend/test_donation_lifecycle_suite.py`): **32/32 passed**.
+          - Full backend test discovery suite (`python -W default -m unittest discover -s backend -p "test_*.py"`): **107/107 passed** across all 8 test suites with **ZERO** `ResourceWarning: Unclosed MongoClient`.
+          - Standalone frontend test suites (`test_*.mjs`): **11/11 passed**.
+          - Frontend production build (`npm --prefix frontend run build`): **2636 modules transformed cleanly with 0 errors**.
 
-### 12.2 Remaining Integration Roadmap (Phase 7.5)
-1. **Phase 7.5: End-to-End Integration Testing & Manual Verification**:
-   - Comprehensive cross-client testing (list -> browse -> claim -> PIN verify -> complete).
-   - Concurrency tests verifying race condition protection against double claiming.
-   - Expiry validation tests.
-
-### 12.3 Pending Features & Integration Roadmap
+### 12.2 Remaining Integration Roadmap
 1. **Production Deployment & Remote Hosting**: Deploy FastAPI backend to cloud host (e.g., Render/Railway/Fly) and Vite frontend to Vercel/Netlify.
 2. **WebSockets for Real-Time Dispatch**: Planned live WebSocket router for instant push notifications between restaurants and shelters.
 

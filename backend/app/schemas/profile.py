@@ -1,6 +1,11 @@
-from typing import Optional
+from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
 from app.schemas.common import GeoJSONPoint
+
+
+class PreferencesUpdate(BaseModel):
+    """Payload for updating organization notification and dispatch preferences."""
+    preferences: Dict[str, Any] = Field(..., description="Notification and alert preferences map")
 
 
 class ProfileLocationUpdate(BaseModel):
@@ -21,6 +26,7 @@ class ProfileLocationUpdate(BaseModel):
     vehicleAvailable: Optional[bool] = None
     storageFacilities: Optional[str] = None
     darpanId: Optional[str] = None
+    notificationPreferences: Optional[Dict[str, Any]] = None
 
 
 # Backward-compatibility alias
@@ -43,6 +49,7 @@ class UserProfile(BaseModel):
     vehicleAvailable: Optional[bool] = None
     storageFacilities: Optional[str] = None
     darpanId: Optional[str] = None
+    notificationPreferences: Optional[Dict[str, Any]] = None
 
 
 # Backward-compatibility alias

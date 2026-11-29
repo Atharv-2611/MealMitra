@@ -46,9 +46,8 @@ export const BrowseFoodPage = () => {
 
   // Active claims belonging to this shelter (for PIN retrieval & tracking)
   const myClaimedBatches = donations.filter((d) => {
-    if (d.status !== 'claimed') return false;
-    const shelterId = user?.id || (user?.isDemo ? 'user-shel-202' : null);
-    return shelterId && d.claimedBy?.shelterId === shelterId;
+    if (d.status !== 'claimed' || !user?.id) return false;
+    return d.claimedBy?.shelterId === user.id;
   });
 
   const filteredItems = availableItems.filter((item) => {

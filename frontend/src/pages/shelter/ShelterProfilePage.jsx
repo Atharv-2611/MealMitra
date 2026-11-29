@@ -20,16 +20,16 @@ export const ShelterProfilePage = () => {
   const { user, updateProfile } = useAuth();
 
   const [formData, setFormData] = useState({
-    organizationName: user?.organizationName || 'Anandam Food Relief Shelter',
-    name: user?.name || 'Priya Sharma',
-    email: user?.email || 'info@anandamfoundation.org',
-    phone: user?.phone || '+91 99302 77810',
-    address: user?.address || 'Plot 18, Near King Circle Railway Station, Matunga, Mumbai 400019',
-    ngoRegistration: user?.ngoRegistration || 'NGO-MH-2022-0941',
-    beneficiaryCount: user?.beneficiaryCount || '150-200 daily meals',
+    organizationName: user?.organizationName || '',
+    name: user?.name || user?.displayName || '',
+    email: user?.email || '',
+    phone: user?.phone || '',
+    address: user?.address || '',
+    ngoRegistration: user?.ngoRegistration || '',
+    beneficiaryCount: user?.beneficiaryCount || '',
     vehicleAvailable: user?.vehicleAvailable ?? true,
-    operatingHours: user?.operatingHours || '08:00 AM - 10:00 PM',
-    storageFacilities: user?.storageFacilities || 'Commercial Cold Room (4°C) & Insulated Hot Cambros'
+    operatingHours: user?.operatingHours || '',
+    storageFacilities: user?.storageFacilities || ''
   });
 
   // Coordinates strictly follow [lon, lat] in GeoJSON; map uses { lat, lon }
@@ -40,9 +40,33 @@ export const ShelterProfilePage = () => {
         lon: Number(user.location.coordinates[0])
       };
     }
-    // Default fallback coordinates for Matunga/Central Mumbai
+    // Default fallback center coordinates (Mumbai)
     return { lat: 19.0269, lon: 72.8561 };
   });
+
+  // Synchronize form with authenticated user profile
+  React.useEffect(() => {
+    if (user) {
+      setFormData((prev) => ({
+        organizationName: user.organizationName || prev.organizationName || '',
+        name: user.name || user.displayName || prev.name || '',
+        email: user.email || prev.email || '',
+        phone: user.phone || prev.phone || '',
+        address: user.address || prev.address || '',
+        ngoRegistration: user.ngoRegistration || prev.ngoRegistration || '',
+        beneficiaryCount: user.beneficiaryCount || prev.beneficiaryCount || '',
+        vehicleAvailable: user.vehicleAvailable ?? prev.vehicleAvailable ?? true,
+        operatingHours: user.operatingHours || prev.operatingHours || '',
+        storageFacilities: user.storageFacilities || prev.storageFacilities || ''
+      }));
+      if (user.location?.coordinates && user.location.coordinates.length === 2) {
+        setCoords({
+          lat: Number(user.location.coordinates[1]),
+          lon: Number(user.location.coordinates[0])
+        });
+      }
+    }
+  }, [user]);
 
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [geocodingCandidates, setGeocodingCandidates] = useState([]);
@@ -163,9 +187,11 @@ export const ShelterProfilePage = () => {
     };
 
     try {
-      await saveShelterLocation(user?.id || 'user-shel-202', geoJsonPayload);
+      if (user?.id) {
+        await saveShelterLocation(user.id, geoJsonPayload);
+      }
     } catch (apiErr) {
-      console.warn('Backend save notice (persisting locally):', apiErr.message);
+      console.warn('Backend save notice:', apiErr.message);
     }
 
     // Persist in AuthContext & localStorage
@@ -194,9 +220,11 @@ export const ShelterProfilePage = () => {
     };
 
     try {
-      await saveShelterLocation(user?.id || 'user-shel-202', fullPayload);
+      if (user?.id) {
+        await saveShelterLocation(user.id, fullPayload);
+      }
     } catch (apiErr) {
-      console.warn('Backend save notice (persisting locally):', apiErr.message);
+      console.warn('Backend save notice:', apiErr.message);
     }
 
     updateProfile(fullPayload);

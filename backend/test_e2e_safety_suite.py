@@ -206,8 +206,9 @@ class TestE2ESafetySuite(unittest.TestCase):
         from app.main import lifespan, app
 
         async def run_lifespan():
-            async with lifespan(app):
-                pass
+            with patch("app.main.close_database_connection"):
+                async with lifespan(app):
+                    pass
 
         # 1. Normal mode (without emulator, without e2e DB) succeeds
         with patch.dict(os.environ, {
@@ -348,6 +349,7 @@ class TestE2ESafetySuite(unittest.TestCase):
     # --- Scenario 15: Import-time MongoDB Connection Guard ---
     def test_15_import_time_mongodb_guard(self):
         """Reloading connection module under invalid E2E DB fails closed before MongoClient initialization."""
+        conn_mod.close_database_connection()
         with patch("pymongo.MongoClient") as mock_mc:
             with patch.dict(os.environ, {
                 "MEALMITRA_MODE": "e2e",

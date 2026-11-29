@@ -1,6 +1,7 @@
 import sys
 import os
 import unittest
+from unittest.mock import patch, MagicMock
 import hashlib
 import hmac
 import secrets
@@ -13,8 +14,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 # Ensure backend root is on sys.path
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
+from pymongo.collection import Collection
+
 from app.main import app
-from app.utils.firebase_auth import get_current_firebase_user
+from app.utils.firebase_auth import get_current_firebase_user, get_optional_firebase_user
 from app.database.connection import get_db, check_database_connection
 from app.utils.crypto import (
     encrypt_pin_gcm,
@@ -388,6 +391,14 @@ class TestDonationLifecycleSuite(unittest.TestCase):
             self.assertNotIn("pinHash", item)
             self.assertNotIn("claimantPinCipher", item)
 
+        # Anonymous public call on claimed donation returns 404 (Requirement 3: Protect individual donation retrieval)
+        res_anon_claimed = client.get(f"/api/donations/{don['id']}")
+        self.assertEqual(res_anon_claimed.status_code, 404)
+
+        # Authenticated owning restaurant retrieves its donation and verifies internal PIN secrets are stripped
+        rest_user = _make_mock_user(REST_A_UID, "rest_a@test.com", "Chef Vikram A")
+        app.dependency_overrides[get_current_firebase_user] = lambda: rest_user
+        app.dependency_overrides[get_optional_firebase_user] = lambda: rest_user
         res_single = client.get(f"/api/donations/{don['id']}")
         self.assertEqual(res_single.status_code, 200)
         single_data = res_single.json()
@@ -564,6 +575,11 @@ class TestDonationLifecycleSuite(unittest.TestCase):
         past_iso = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
         if self.has_db:
             self.db["donations"].update_one({"id": don["id"]}, {"$set": {"expiresAt": past_iso}})
+        else:
+            from app.routes.donations import _FALLBACK_DONATIONS
+            for d in _FALLBACK_DONATIONS:
+                if d["id"] == don["id"]:
+                    d["expiresAt"] = past_iso
 
         rel_res = client.post(f"/api/donations/{don['id']}/cancel", json={
             "reason": "Releasing expired claim"
@@ -840,6 +856,141 @@ class TestDonationLifecycleSuite(unittest.TestCase):
         if self.has_db:
             raw = self.db["donations"].find_one({"id": donation_id})
             self.assertEqual(raw["pinFailedAttempts"], 5)
+
+    # -------------------------------------------------------------
+    # 30. Stale cancellation does not overwrite concurrent status change (409)
+    # -------------------------------------------------------------
+    def test_30_stale_cancellation_does_not_overwrite_status_change(self):
+        """
+        If a donation is claimed or modified after the initial read,
+        a stale cancellation attempt must fail with HTTP 409 Conflict
+        and not overwrite the newer state.
+        """
+        don = self._create_sample_donation(REST_A_UID)
+        donation_id = don["id"]
+
+        # Restaurant A attempts to cancel, but concurrently right after find_one read,
+        # Shelter A claims the donation in MongoDB
+        app.dependency_overrides[get_current_firebase_user] = lambda: _make_mock_user(
+            REST_A_UID, "rest_a@test.com", "Chef Vikram A"
+        )
+
+        orig_find_one = Collection.find_one
+
+        def race_claim_after_read(self_coll, filter_query, *args, **kwargs):
+            doc = orig_find_one(self_coll, filter_query, *args, **kwargs)
+            if self_coll.name == "donations" and isinstance(filter_query, dict) and filter_query.get("id") == donation_id:
+                # Concurrent update in MongoDB right after initial read
+                self_coll.update_one(
+                    {"id": donation_id},
+                    {"$set": {
+                        "status": "claimed",
+                        "claimSessionId": "cs-race-123",
+                        "claimedBy": {"shelterId": SHEL_A_UID, "shelterName": "Anandam Shelter A"}
+                    }}
+                )
+            return doc
+
+        with patch.object(Collection, "find_one", side_effect=race_claim_after_read, autospec=True):
+            res = client.post(f"/api/donations/{donation_id}/cancel", json={
+                "reason": "Stale cancellation attempt"
+            })
+            self.assertEqual(res.status_code, 409)
+            self.assertIn("Donation state changed", res.json()["detail"])
+
+        # Verify in DB that status remains 'claimed' and was not overwritten
+        if self.has_db:
+            db_doc = self.db["donations"].find_one({"id": donation_id})
+            self.assertEqual(db_doc["status"], "claimed")
+            self.assertEqual(db_doc["claimedBy"]["shelterId"], SHEL_A_UID)
+
+    # -------------------------------------------------------------
+    # 31. Stale claim release does not overwrite newer claim session (409)
+    # -------------------------------------------------------------
+    def test_31_stale_claim_release_does_not_overwrite_newer_claim_session(self):
+        """
+        A stale claim-release request with an outdated claimSessionId or shelter
+        must fail with HTTP 409 Conflict and not release a newer active reservation.
+        """
+        don = self._create_sample_donation(REST_A_UID)
+        donation_id = don["id"]
+
+        # Shelter A claims donation
+        app.dependency_overrides[get_current_firebase_user] = lambda: _make_mock_user(
+            SHEL_A_UID, "shel_a@test.com", "Sister Anita A"
+        )
+        claim_res = client.post(f"/api/donations/{donation_id}/claim", json={"pickupNotes": "Claim 1"})
+        self.assertEqual(claim_res.status_code, 200)
+
+        newer_session_id = f"cs-newer-{secrets.token_hex(4)}"
+        orig_find_one = Collection.find_one
+
+        def race_claim_change(self_coll, filter_query, *args, **kwargs):
+            doc = orig_find_one(self_coll, filter_query, *args, **kwargs)
+            if self_coll.name == "donations" and isinstance(filter_query, dict) and filter_query.get("id") == donation_id:
+                # Concurrent claim takeover right after initial read
+                self_coll.update_one(
+                    {"id": donation_id},
+                    {"$set": {
+                        "claimSessionId": newer_session_id,
+                        "claimedBy": {
+                            "shelterId": SHEL_B_UID,
+                            "shelterName": "Seva Food Bank B",
+                            "contactPhone": "+91 9930044444"
+                        }
+                    }}
+                )
+            return doc
+
+        with patch.object(Collection, "find_one", side_effect=race_claim_change, autospec=True):
+            res = client.post(f"/api/donations/{donation_id}/cancel", json={
+                "reason": "Late release request"
+            })
+            self.assertEqual(res.status_code, 409)
+            self.assertIn("Donation state changed", res.json()["detail"])
+
+        # Verify in DB that Shelter B's claim is intact
+        if self.has_db:
+            current_doc = self.db["donations"].find_one({"id": donation_id})
+            self.assertEqual(current_doc["status"], "claimed")
+            self.assertEqual(current_doc["claimSessionId"], newer_session_id)
+            self.assertEqual(current_doc["claimedBy"]["shelterId"], SHEL_B_UID)
+
+    # -------------------------------------------------------------
+    # 32. Donor restaurant can cancel available and claimed donations
+    # -------------------------------------------------------------
+    def test_32_donor_restaurant_can_cancel_available_and_claimed(self):
+        """
+        Donor restaurant can cancel an available donation or a claimed donation
+        when there is no concurrent conflict (status becomes 'cancelled').
+        """
+        # Case A: Cancel available donation
+        don_avail = self._create_sample_donation(REST_A_UID)
+        app.dependency_overrides[get_current_firebase_user] = lambda: _make_mock_user(
+            REST_A_UID, "rest_a@test.com", "Chef Vikram A"
+        )
+        res_a = client.post(f"/api/donations/{don_avail['id']}/cancel", json={
+            "reason": "Kitchen closed early"
+        })
+        self.assertEqual(res_a.status_code, 200)
+        self.assertEqual(res_a.json()["status"], "cancelled")
+
+        # Case B: Cancel claimed donation
+        don_claimed = self._create_sample_donation(REST_A_UID)
+        app.dependency_overrides[get_current_firebase_user] = lambda: _make_mock_user(
+            SHEL_A_UID, "shel_a@test.com", "Sister Anita A"
+        )
+        c_res = client.post(f"/api/donations/{don_claimed['id']}/claim", json={"pickupNotes": "Claiming"})
+        self.assertEqual(c_res.status_code, 200)
+
+        app.dependency_overrides[get_current_firebase_user] = lambda: _make_mock_user(
+            REST_A_UID, "rest_a@test.com", "Chef Vikram A"
+        )
+        res_b = client.post(f"/api/donations/{don_claimed['id']}/cancel", json={
+            "reason": "Unavoidable emergency cancellation"
+        })
+        self.assertEqual(res_b.status_code, 200)
+        self.assertEqual(res_b.json()["status"], "cancelled")
 
 
 if __name__ == "__main__":

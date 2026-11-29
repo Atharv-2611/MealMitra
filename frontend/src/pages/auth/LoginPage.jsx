@@ -2,10 +2,10 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/common/Button';
-import { UtensilsCrossed, Building2, Heart, AlertCircle, Sparkles, CheckCircle2, ArrowLeft } from 'lucide-react';
+import { UtensilsCrossed, AlertCircle, CheckCircle2 } from 'lucide-react';
 
 export const LoginPage = () => {
-  const { login, loginWithGoogle, loginDemo, register, logout, loading, user, needsProfileRegistration } = useAuth();
+  const { login, loginWithGoogle, register, logout, loading, user, needsProfileRegistration } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -157,15 +157,6 @@ export const LoginPage = () => {
     setIsCompletingGoogleProfile(false);
     setGoogleUserData(null);
     setError('');
-  };
-
-  const handleDemoLogin = (selectedRole) => {
-    loginDemo(selectedRole);
-    const destination =
-      selectedRole === 'restaurant'
-        ? '/restaurant/dashboard'
-        : '/shelter/dashboard';
-    navigate(destination, { replace: true });
   };
 
   return (
@@ -369,35 +360,7 @@ export const LoginPage = () => {
             </form>
           </div>
         ) : (
-          <>
-            {/* Quick Demo Login Switcher */}
-            <div className="bg-white border border-[#e3e8ee] rounded-xl p-4 shadow-stripe-1">
-              <p className="text-[11px] font-semibold text-[#64748d] uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-[#533afd]" />
-                <span>Instant Demo Access</span>
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleDemoLogin('restaurant')}
-                  className="flex items-center justify-center gap-2 px-3 py-2 rounded-full text-xs font-medium border border-[#e3e8ee] bg-[#f6f9fc] hover:bg-[#eef0ff] hover:text-[#533afd] hover:border-[#b9b9f9] transition-all text-[#0d253d] cursor-pointer"
-                >
-                  <Building2 className="w-3.5 h-3.5 text-[#533afd]" />
-                  <span>Restaurant Demo</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDemoLogin('shelter')}
-                  className="flex items-center justify-center gap-2 px-3 py-2 rounded-full text-xs font-medium border border-[#e3e8ee] bg-[#f6f9fc] hover:bg-[#eef0ff] hover:text-[#533afd] hover:border-[#b9b9f9] transition-all text-[#0d253d] cursor-pointer"
-                >
-                  <Heart className="w-3.5 h-3.5 text-[#ea2261]" />
-                  <span>Shelter / NGO Demo</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Main Login Form Card */}
-            <div className="bg-white border border-[#e3e8ee] rounded-xl p-6 sm:p-8 shadow-stripe-1">
+          <div className="bg-white border border-[#e3e8ee] rounded-xl p-6 sm:p-8 shadow-stripe-1">
               {error && (
                 <div className="mb-5 p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -545,8 +508,7 @@ export const LoginPage = () => {
                 </p>
               </div>
             </div>
-          </>
-        )}
+          )}
       </div>
     </div>
   );

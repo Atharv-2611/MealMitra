@@ -48,7 +48,8 @@ def resolve_firebase_uid(
                 ]
             })
             if user_doc:
-                return user_doc.get("uid") or user_doc.get("id")
+                if user_doc.get("id") == profile_or_role_id or user_doc.get("uid") == profile_or_role_id:
+                    return user_doc.get("uid") or user_doc.get("id")
 
             # 2. Look up in role-specific collection
             colls_to_check = []
@@ -69,7 +70,10 @@ def resolve_firebase_uid(
                         {"userId": profile_or_role_id}
                     ]
                 })
-                if coll_doc:
+                if coll_doc and any(
+                    coll_doc.get(k) == profile_or_role_id
+                    for k in ["id", "uid", "restaurantId", "shelterId", "userId"]
+                ):
                     if coll_doc.get("uid"):
                         return coll_doc["uid"]
                     if coll_doc.get("userId"):
@@ -80,7 +84,7 @@ def resolve_firebase_uid(
                                 {"uid": coll_doc["userId"]}
                             ]
                         })
-                        if linked:
+                        if linked and (linked.get("id") == coll_doc["userId"] or linked.get("uid") == coll_doc["userId"]):
                             return linked.get("uid") or linked.get("id")
                         return coll_doc["userId"]
                     return coll_doc.get("id")

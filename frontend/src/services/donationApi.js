@@ -336,3 +336,23 @@ export const cancelDonation = async (id, data = {}, config = {}) => {
 // Compatibility Aliases
 // ==========================================
 export const publishDonation = createDonation;
+
+/**
+ * Public platform statistics genuinely derived from database records.
+ * Endpoint: GET /api/donations/impact-stats (Public)
+ */
+export const getImpactStats = async (config = {}) => {
+  try {
+    const response = await apiClient.get('/donations/impact-stats', config);
+    return response.data;
+  } catch (err) {
+    console.warn('[API] getImpactStats fallback:', err.message);
+    return {
+      mealsSaved: 0,
+      completedDonations: 0,
+      partnerKitchens: 0,
+      verifiedShelters: 0,
+      activeListings: 0
+    };
+  }
+};

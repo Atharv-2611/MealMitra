@@ -23,13 +23,29 @@ class TestFirebaseAuthBackend(unittest.TestCase):
 
     def test_02_existing_profile_and_donations(self):
         """Test existing profile and donation endpoints remain operational."""
-        res_prof = client.get("/api/profile/user-rest-101")
-        self.assertEqual(res_prof.status_code, 200)
-        self.assertEqual(res_prof.json()["id"], "user-rest-101")
+        mock_user = {"uid": "user-rest-101", "email": "test@rest.com"}
+        prev_override = app.dependency_overrides.get(get_current_firebase_user)
+        app.dependency_overrides[get_current_firebase_user] = lambda: mock_user
+        from app.routes.profile import _FALLBACK_PROFILES
+        _FALLBACK_PROFILES["user-rest-101"] = {
+            "id": "user-rest-101",
+            "organizationName": "Test Restaurant",
+            "role": "restaurant"
+        }
+        try:
+            res_prof = client.get("/api/profile/user-rest-101")
+            self.assertEqual(res_prof.status_code, 200)
+            self.assertEqual(res_prof.json()["id"], "user-rest-101")
 
-        res_donations = client.get("/api/donations")
-        self.assertEqual(res_donations.status_code, 200)
-        self.assertIsInstance(res_donations.json(), list)
+            res_donations = client.get("/api/donations")
+            self.assertEqual(res_donations.status_code, 200)
+            self.assertIsInstance(res_donations.json(), list)
+        finally:
+            if prev_override is not None:
+                app.dependency_overrides[get_current_firebase_user] = prev_override
+            else:
+                app.dependency_overrides.pop(get_current_firebase_user, None)
+            _FALLBACK_PROFILES.pop("user-rest-101", None)
 
     def test_03_auth_endpoints_reject_missing_token(self):
         """Protected endpoints must reject requests with missing token (HTTP 401)."""
@@ -79,6 +95,7 @@ class TestFirebaseAuthBackend(unittest.TestCase):
             "email": "usera@example.com",
             "name": "User A"
         }
+        prev_override = app.dependency_overrides.get(get_current_firebase_user)
         app.dependency_overrides[get_current_firebase_user] = lambda: mock_user_a
 
         try:
@@ -90,7 +107,10 @@ class TestFirebaseAuthBackend(unittest.TestCase):
             self.assertEqual(res.status_code, 403)
             self.assertIn("Forbidden", res.json()["detail"])
         finally:
-            app.dependency_overrides.clear()
+            if prev_override is not None:
+                app.dependency_overrides[get_current_firebase_user] = prev_override
+            else:
+                app.dependency_overrides.pop(get_current_firebase_user, None)
 
     def test_07_profile_location_allows_authorized_user_and_preserves_role(self):
         """Authenticated user can update their own profile; role remains strictly immutable."""
@@ -99,6 +119,7 @@ class TestFirebaseAuthBackend(unittest.TestCase):
             "email": "owner777@restaurant.com",
             "name": "Owner 777"
         }
+        prev_override = app.dependency_overrides.get(get_current_firebase_user)
         app.dependency_overrides[get_current_firebase_user] = lambda: mock_user
 
         db = get_db()
@@ -137,7 +158,10 @@ class TestFirebaseAuthBackend(unittest.TestCase):
                 self.assertEqual(user_in_db["role"], "restaurant")
 
         finally:
-            app.dependency_overrides.clear()
+            if prev_override is not None:
+                app.dependency_overrides[get_current_firebase_user] = prev_override
+            else:
+                app.dependency_overrides.pop(get_current_firebase_user, None)
             if db is not None and check_database_connection():
                 try:
                     db["users"].delete_one({"id": test_uid})
@@ -152,6 +176,7 @@ class TestFirebaseAuthBackend(unittest.TestCase):
             "email": "roletest@mealmitra.org",
             "name": "Role Tester"
         }
+        prev_override = app.dependency_overrides.get(get_current_firebase_user)
         app.dependency_overrides[get_current_firebase_user] = lambda: mock_firebase_user
 
         try:
@@ -164,7 +189,10 @@ class TestFirebaseAuthBackend(unittest.TestCase):
             })
             self.assertEqual(res.status_code, 422)  # Pydantic validation error
         finally:
-            app.dependency_overrides.clear()
+            if prev_override is not None:
+                app.dependency_overrides[get_current_firebase_user] = prev_override
+            else:
+                app.dependency_overrides.pop(get_current_firebase_user, None)
 
     def test_09_unregistered_user_me_endpoint_format(self):
         """GET /api/auth/me for user authenticated with Firebase but not registered returns HTTP 404 with structured detail."""
@@ -173,6 +201,7 @@ class TestFirebaseAuthBackend(unittest.TestCase):
             "email": "freshuser@example.com",
             "name": "Fresh Google User"
         }
+        prev_override = app.dependency_overrides.get(get_current_firebase_user)
         app.dependency_overrides[get_current_firebase_user] = lambda: mock_unregistered
 
         try:
@@ -184,7 +213,10 @@ class TestFirebaseAuthBackend(unittest.TestCase):
             self.assertEqual(data["uid"], "firebase-fresh-user-9999")
             self.assertEqual(data["email"], "freshuser@example.com")
         finally:
-            app.dependency_overrides.clear()
+            if prev_override is not None:
+                app.dependency_overrides[get_current_firebase_user] = prev_override
+            else:
+                app.dependency_overrides.pop(get_current_firebase_user, None)
 
     def test_10_successful_registration_and_duplicate_prevention(self):
         """Test registration flow, retrieval via /me, and rejection of duplicate registration."""
@@ -193,6 +225,7 @@ class TestFirebaseAuthBackend(unittest.TestCase):
             "email": "tester.kitchen@mealmitra.org",
             "name": "Vikram Test Kitchen"
         }
+        prev_override = app.dependency_overrides.get(get_current_firebase_user)
         app.dependency_overrides[get_current_firebase_user] = lambda: mock_user
 
         try:
@@ -227,7 +260,10 @@ class TestFirebaseAuthBackend(unittest.TestCase):
             self.assertIn("already registered", res_dup.json()["detail"])
 
         finally:
-            app.dependency_overrides.clear()
+            if prev_override is not None:
+                app.dependency_overrides[get_current_firebase_user] = prev_override
+            else:
+                app.dependency_overrides.pop(get_current_firebase_user, None)
             # Clean up test user from MongoDB if connected
             db = get_db()
             if db is not None and check_database_connection():

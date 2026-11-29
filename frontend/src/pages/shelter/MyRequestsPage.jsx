@@ -39,16 +39,9 @@ export const MyRequestsPage = () => {
   // Strict ownership filtering:
   // - Real authenticated shelter: strictly matches d.claimedBy?.shelterId === user.id.
   //   Never uses fallback shelter ID, and never uses permissive status-based conditions.
-  // - Demo user: isolated to demo shelter ID fixtures ('user-shel-202') or user.id if demo.
-  const isDemoMode = Boolean(user?.isDemo);
-  const myRequests = donations.filter((d) => {
-    if (!d.claimedBy?.shelterId) return false;
-    if (isDemoMode) {
-      const demoShelterId = user?.id || 'user-shel-202';
-      return d.claimedBy.shelterId === demoShelterId;
-    }
-    return Boolean(user?.id && d.claimedBy.shelterId === user.id);
-  });
+  const myRequests = user?.id
+    ? donations.filter((d) => d.claimedBy?.shelterId === user.id)
+    : [];
 
   const filteredRequests = myRequests.filter((item) => {
     if (statusFilter === 'all') return true;
@@ -114,7 +107,7 @@ export const MyRequestsPage = () => {
     if (!item || retrievingPinId) return;
 
     // Defense-in-depth ownership verification
-    const shelterId = isDemoMode ? (user?.id || 'user-shel-202') : user?.id;
+    const shelterId = user?.id || null;
     if (!shelterId || item.claimedBy?.shelterId !== shelterId) {
       setPinErrorModal({
         message: 'You are not authorized to view the pickup PIN for this donation.'

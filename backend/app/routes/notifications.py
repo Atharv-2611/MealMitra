@@ -5,7 +5,13 @@ from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pymongo import ReturnDocument
 
-from app.database.connection import get_db, check_database_connection
+from app.database.connection import (
+    get_db,
+    check_database_connection,
+    check_fail_fast_db,
+    fail_fast_on_exception,
+    is_fail_fast_enabled
+)
 from app.utils.firebase_auth import get_current_firebase_user
 from app.schemas.notification import (
     NotificationResponse,
@@ -70,9 +76,19 @@ def create_notification_document(
 
     db = get_db()
     if db is not None and check_database_connection():
-        db["notifications"].insert_one(dict(doc))
+        try:
+            db["notifications"].insert_one(dict(doc))
+        except Exception as e:
+            logger.error("Failed to insert notification into MongoDB: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to save notification."
+            )
     else:
-        _FALLBACK_NOTIFICATIONS.insert(0, dict(doc))
+        check_fail_fast_db()
+        if not is_fail_fast_enabled():
+            _FALLBACK_NOTIFICATIONS.insert(0, dict(doc))
 
     return _sanitize_notification(doc)
 
@@ -98,14 +114,31 @@ def list_notifications(
 
     db = get_db()
     if db is not None and check_database_connection():
-        cursor = (
-            db["notifications"]
-            .find(query)
-            .sort([("createdAt", -1)])
-            .skip(skip)
-            .limit(limit)
+        try:
+            cursor = (
+                db["notifications"]
+                .find(query)
+                .sort([("createdAt", -1)])
+                .skip(skip)
+                .limit(limit)
+            )
+            return [_sanitize_notification(doc) for doc in cursor]
+        except Exception as e:
+            logger.error("Database error in list_notifications: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
+
+    check_fail_fast_db()
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
         )
-        return [_sanitize_notification(doc) for doc in cursor]
 
     # In-memory fallback
     filtered = [
@@ -132,8 +165,25 @@ def get_unread_count(
 
     db = get_db()
     if db is not None and check_database_connection():
-        count = db["notifications"].count_documents(query)
-        return UnreadCountResponse(unreadCount=count)
+        try:
+            count = db["notifications"].count_documents(query)
+            return UnreadCountResponse(unreadCount=count)
+        except Exception as e:
+            logger.error("Database error in get_unread_count: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
+
+    check_fail_fast_db()
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
+        )
 
     # In-memory fallback
     count = sum(
@@ -160,17 +210,36 @@ def mark_notification_read(
 
     db = get_db()
     if db is not None and check_database_connection():
-        updated = db["notifications"].find_one_and_update(
-            query,
-            {"$set": {"read": True}},
-            return_document=ReturnDocument.AFTER
-        )
-        if not updated:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Notification not found."
+        try:
+            updated = db["notifications"].find_one_and_update(
+                query,
+                {"$set": {"read": True}},
+                return_document=ReturnDocument.AFTER
             )
-        return _sanitize_notification(updated)
+            if not updated:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Notification not found."
+                )
+            return _sanitize_notification(updated)
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Database error in mark_notification_read: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
+
+    check_fail_fast_db()
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
+        )
 
     # In-memory fallback
     for d in _FALLBACK_NOTIFICATIONS:
@@ -199,8 +268,25 @@ def mark_all_notifications_read(
 
     db = get_db()
     if db is not None and check_database_connection():
-        result = db["notifications"].update_many(query, {"$set": {"read": True}})
-        return MarkAllReadResponse(modifiedCount=result.modified_count)
+        try:
+            result = db["notifications"].update_many(query, {"$set": {"read": True}})
+            return MarkAllReadResponse(modifiedCount=result.modified_count)
+        except Exception as e:
+            logger.error("Database error in mark_all_notifications_read: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
+
+    check_fail_fast_db()
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
+        )
 
     # In-memory fallback
     modified_count = 0
@@ -229,16 +315,35 @@ def delete_notification(
 
     db = get_db()
     if db is not None and check_database_connection():
-        result = db["notifications"].delete_one(query)
-        if result.deleted_count == 0:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Notification not found."
+        try:
+            result = db["notifications"].delete_one(query)
+            if result.deleted_count == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Notification not found."
+                )
+            return NotificationDeleteResponse(
+                success=True,
+                id=notification_id,
+                message="Notification deleted successfully."
             )
-        return NotificationDeleteResponse(
-            success=True,
-            id=notification_id,
-            message="Notification deleted successfully."
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Database error in delete_notification: %s", e)
+            fail_fast_on_exception(e)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database service temporarily unavailable."
+            )
+    else:
+        check_fail_fast_db()
+
+    check_fail_fast_db()
+    if is_fail_fast_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service temporarily unavailable."
         )
 
     # In-memory fallback

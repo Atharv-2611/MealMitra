@@ -26,13 +26,7 @@ export const isDemoSession = (config = {}) => {
       const stored = localStorage.getItem('mealmitra_user');
       if (stored) {
         const user = JSON.parse(stored);
-        if (
-          user?.isDemo === true ||
-          user?.id === 'user-rest-101' ||
-          user?.id === 'user-shel-202' ||
-          user?.email === 'contact@royalkitchen.com' ||
-          user?.email === 'info@anandamfoundation.org'
-        ) {
+        if (user?.isDemo === true) {
           return true;
         }
       }
@@ -49,40 +43,39 @@ export const isDemoSession = (config = {}) => {
 // ==========================================
 apiClient.interceptors.request.use(
   async (config) => {
-    // Only process authorization for requests explicitly marked as requiring auth
-    if (config.requiresAuth) {
-      // 1. Isolate demo sessions: never attach Firebase ID tokens for demo users
-      if (isDemoSession(config)) {
-        if (config.headers) {
-          if (typeof config.headers.delete === 'function') {
-            config.headers.delete('Authorization');
-          } else {
-            delete config.headers.Authorization;
-          }
+    // 1. Isolate demo sessions: never attach Firebase ID tokens for demo users
+    if (isDemoSession(config)) {
+      if (config.headers) {
+        if (typeof config.headers.delete === 'function') {
+          config.headers.delete('Authorization');
+        } else {
+          delete config.headers.Authorization;
         }
-        return config;
       }
+      return config;
+    }
 
-      // 2. Attach Firebase ID token if an active Firebase session exists
-      if (auth && auth.currentUser) {
-        try {
-          const token = await auth.currentUser.getIdToken();
-          if (token) {
-            config.headers = config.headers || {};
-            if (typeof config.headers.set === 'function') {
-              config.headers.set('Authorization', `Bearer ${token}`);
-            } else {
-              config.headers.Authorization = `Bearer ${token}`;
-            }
+    // 2. Attach Firebase ID token whenever an active Firebase session exists
+    // (unless explicitly skipped via config.skipAuth).
+    // Preserves unauthenticated public browsing when no user is signed in.
+    if (config.skipAuth !== true && auth && auth.currentUser) {
+      try {
+        const token = await auth.currentUser.getIdToken();
+        if (token) {
+          config.headers = config.headers || {};
+          if (typeof config.headers.set === 'function') {
+            config.headers.set('Authorization', `Bearer ${token}`);
+          } else {
+            config.headers.Authorization = `Bearer ${token}`;
           }
-        } catch (tokenErr) {
-          console.warn('[API] Could not retrieve Firebase ID token:', tokenErr.message);
-          // Proceed without crashing; protected backend endpoint will handle unauthorized state
         }
-      } else {
-        // Missing Firebase session: safely continue without crashing.
-        // Protected backend endpoint will return HTTP 401 Unauthorized cleanly.
+      } catch (tokenErr) {
+        console.warn('[API] Could not retrieve Firebase ID token:', tokenErr.message);
+        // Proceed without crashing; backend will handle unauthorized state if endpoint is protected
       }
+    } else if (config.requiresAuth) {
+      // Missing Firebase session on a protected endpoint: safely continue without crashing.
+      // Protected backend endpoint will return HTTP 401 Unauthorized cleanly.
     }
 
     return config;
@@ -144,11 +137,14 @@ export const registerUserProfile = async (profileData, config = {}) => {
 
 /**
  * Fetch restaurant profile from backend/MongoDB.
- * Endpoint: GET /api/profile/{restaurantId} (Public)
+ * Endpoint: GET /api/profile/{restaurantId} (Protected: Requires Firebase ID token matching restaurantId)
  */
 export const getRestaurantProfile = async (restaurantId, config = {}) => {
   try {
-    const response = await apiClient.get(`/profile/${restaurantId}`, config);
+    const response = await apiClient.get(`/profile/${restaurantId}`, {
+      ...config,
+      requiresAuth: true
+    });
     return response.data;
   } catch (err) {
     console.warn(`[API] getRestaurantProfile fallback for ${restaurantId}:`, err.message);
@@ -176,11 +172,14 @@ export const saveRestaurantLocation = async (restaurantId, profileData, config =
 
 /**
  * Fetch shelter profile from backend/MongoDB.
- * Endpoint: GET /api/profile/{shelterId} (Public)
+ * Endpoint: GET /api/profile/{shelterId} (Protected: Requires Firebase ID token matching shelterId)
  */
 export const getShelterProfile = async (shelterId, config = {}) => {
   try {
-    const response = await apiClient.get(`/profile/${shelterId}`, config);
+    const response = await apiClient.get(`/profile/${shelterId}`, {
+      ...config,
+      requiresAuth: true
+    });
     return response.data;
   } catch (err) {
     console.warn(`[API] getShelterProfile fallback for ${shelterId}:`, err.message);
@@ -202,6 +201,23 @@ export const saveShelterLocation = async (shelterId, profileData, config = {}) =
     return response.data;
   } catch (err) {
     console.error(`[API] saveShelterLocation error for ${shelterId}:`, err.response?.data || err.message);
+    throw err;
+  }
+};
+
+/**
+ * Save organization notification and dispatch preferences to backend/MongoDB.
+ * Endpoint: PUT /api/profile/{userId}/preferences (Protected: Requires Firebase ID token)
+ */
+export const updateNotificationPreferences = async (userId, preferences, config = {}) => {
+  try {
+    const response = await apiClient.put(`/profile/${userId}/preferences`, { preferences }, {
+      ...config,
+      requiresAuth: true
+    });
+    return response.data;
+  } catch (err) {
+    console.error(`[API] updateNotificationPreferences error for ${userId}:`, err.response?.data || err.message);
     throw err;
   }
 };
@@ -236,6 +252,22 @@ export const getDonations = async (restaurantId = null, config = {}) => {
   } catch (err) {
     console.warn('[API] getDonations fallback:', err.message);
     return [];
+  }
+};
+
+export const getImpactStats = async (config = {}) => {
+  try {
+    const response = await apiClient.get('/donations/impact-stats', config);
+    return response.data;
+  } catch (err) {
+    console.warn('[API] getImpactStats fallback:', err.message);
+    return {
+      mealsSaved: 0,
+      completedDonations: 0,
+      partnerKitchens: 0,
+      verifiedShelters: 0,
+      activeListings: 0
+    };
   }
 };
 

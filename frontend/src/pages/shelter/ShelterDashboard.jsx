@@ -20,18 +20,25 @@ export const ShelterDashboard = () => {
   const { donations } = useDonations();
 
   const availableDonations = donations.filter((d) => d.status === 'available');
-  const shelterId = user?.id || 'user-shel-202';
-  const myClaims = donations.filter(
-    (d) => d.claimedBy?.shelterId === shelterId || (user?.role === 'shelter' && d.status === 'claimed')
-  );
-  const myCompletedPickups = donations.filter(
-    (d) => (d.claimedBy?.shelterId === shelterId || user?.role === 'shelter') && d.status === 'picked_up'
-  );
+  const shelterId = user?.id || null;
+  const myClaims = shelterId
+    ? donations.filter(
+        (d) => d.claimedBy?.shelterId === shelterId && d.status === 'claimed'
+      )
+    : [];
+  const myCompletedPickups = shelterId
+    ? donations.filter(
+        (d) => d.claimedBy?.shelterId === shelterId && d.status === 'picked_up'
+      )
+    : [];
 
   const totalMealsClaimed = myCompletedPickups.reduce(
     (acc, curr) => acc + (Number(curr.quantity) || 0),
     0
   );
+  const partnerKitchensCount = new Set(
+    myCompletedPickups.map((d) => d.restaurantId).filter(Boolean)
+  ).size;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10 space-y-8">
@@ -47,7 +54,7 @@ export const ShelterDashboard = () => {
           </h1>
           <p className="text-xs sm:text-sm text-[#64748d] mt-1 font-light flex items-center gap-2">
             <MapPin className="w-3.5 h-3.5 text-[#533afd]" />
-            <span className="truncate max-w-xl">{user?.address || 'Matunga, Mumbai'}</span>
+            <span className="truncate max-w-xl">{user?.address || 'Address not configured'}</span>
           </p>
         </div>
 
@@ -82,15 +89,15 @@ export const ShelterDashboard = () => {
         />
         <MetricCard
           label="Total Meals Received"
-          numericValue={totalMealsClaimed + 180}
+          numericValue={totalMealsClaimed}
           subtext="Distributed to beneficiaries"
-          trend="+22%"
+          trend="Verified"
           icon={Heart}
         />
         <MetricCard
           label="Verified Local Partners"
-          numericValue={14}
-          subtext="Within 8 km radius"
+          numericValue={partnerKitchensCount}
+          subtext="Partner kitchens connected"
           icon={Building2}
         />
       </div>

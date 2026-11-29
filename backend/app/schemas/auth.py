@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import Literal, Optional, Dict, Any
 from pydantic import BaseModel, Field
 from app.schemas.common import GeoJSONPoint
 
@@ -70,4 +70,5 @@ class UserProfileResponse(BaseModel):
     ngoRegistration: Optional[str] = None
     beneficiaryCount: Optional[str] = None
     openingHours: Optional[str] = None
+    notificationPreferences: Optional[Dict[str, Any]] = None
     createdAt: Optional[str] = None

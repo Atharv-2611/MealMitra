@@ -20,13 +20,13 @@ export const RestaurantProfilePage = () => {
   const { user, updateProfile } = useAuth();
 
   const [formData, setFormData] = useState({
-    organizationName: user?.organizationName || 'The Royal Kitchen & Caterers',
-    name: user?.name || 'Vikram Sethi',
-    email: user?.email || 'contact@royalkitchen.com',
-    phone: user?.phone || '+91 98201 44521',
-    address: user?.address || '42 Senapati Bapat Marg, Lower Parel, Mumbai, Maharashtra 400013',
-    fssaiLicense: user?.fssaiLicense || '11521018000452',
-    openingHours: user?.openingHours || '10:00 AM - 11:30 PM'
+    organizationName: user?.organizationName || '',
+    name: user?.name || user?.displayName || '',
+    email: user?.email || '',
+    phone: user?.phone || '',
+    address: user?.address || '',
+    fssaiLicense: user?.fssaiLicense || '',
+    openingHours: user?.openingHours || ''
   });
 
   // Coordinates strictly follow [lon, lat] in GeoJSON; map uses { lat, lon }
@@ -37,9 +37,30 @@ export const RestaurantProfilePage = () => {
         lon: Number(user.location.coordinates[0])
       };
     }
-    // Default fallback coordinates (Mumbai)
+    // Default fallback center coordinates (Mumbai)
     return { lat: 18.9986, lon: 72.8295 };
   });
+
+  // Synchronize form with authenticated user profile
+  React.useEffect(() => {
+    if (user) {
+      setFormData((prev) => ({
+        organizationName: user.organizationName || prev.organizationName || '',
+        name: user.name || user.displayName || prev.name || '',
+        email: user.email || prev.email || '',
+        phone: user.phone || prev.phone || '',
+        address: user.address || prev.address || '',
+        fssaiLicense: user.fssaiLicense || prev.fssaiLicense || '',
+        openingHours: user.openingHours || prev.openingHours || ''
+      }));
+      if (user.location?.coordinates && user.location.coordinates.length === 2) {
+        setCoords({
+          lat: Number(user.location.coordinates[1]),
+          lon: Number(user.location.coordinates[0])
+        });
+      }
+    }
+  }, [user]);
 
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [geocodingCandidates, setGeocodingCandidates] = useState([]);
@@ -154,9 +175,11 @@ export const RestaurantProfilePage = () => {
     };
 
     try {
-      await saveRestaurantLocation(user?.id || 'user-rest-101', geoJsonPayload);
+      if (user?.id) {
+        await saveRestaurantLocation(user.id, geoJsonPayload);
+      }
     } catch (apiErr) {
-      console.warn('Backend save notice (persisting locally):', apiErr.message);
+      console.warn('Backend save notice:', apiErr.message);
     }
 
     // Persist in AuthContext & localStorage
@@ -179,12 +202,14 @@ export const RestaurantProfilePage = () => {
     };
 
     try {
-      await saveRestaurantLocation(user?.id || 'user-rest-101', {
-        ...formData,
-        location: updatedLocation
-      });
+      if (user?.id) {
+        await saveRestaurantLocation(user.id, {
+          ...formData,
+          location: updatedLocation
+        });
+      }
     } catch (apiErr) {
-      console.warn('Backend save notice (persisting locally):', apiErr.message);
+      console.warn('Backend save notice:', apiErr.message);
     }
 
     updateProfile({
