@@ -100,6 +100,29 @@ const buildRoll = (a, b, spin, { compact, decimals, places, separator }) => {
   return { slots, columns, label };
 };
 
+const applySlotVisibility = (node, isEnter, isLeave, progressRatio, isComplete) => {
+  if (!node) return;
+  if (isEnter && !isLeave) {
+    if (progressRatio > 0 || isComplete) {
+      node.style.width = '';
+      node.style.opacity = progressRatio >= 1 || isComplete ? '1' : String(Math.min(1, progressRatio * 4));
+    }
+    return;
+  }
+  if (isLeave && !isEnter) {
+    if (progressRatio >= 1 || isComplete) {
+      node.style.width = '0px';
+      node.style.opacity = '0';
+    } else {
+      node.style.width = '';
+      node.style.opacity = '1';
+    }
+    return;
+  }
+  node.style.width = '';
+  node.style.opacity = '1';
+};
+
 export default function CountUp({
   to,
   from = 0,
@@ -120,22 +143,26 @@ export default function CountUp({
   onStart,
   onEnd
 }) {
+  const safeTo = Number.isFinite(Number(to)) ? Number(to) : 0;
+  const safeFrom = Number.isFinite(Number(from)) ? Number(from) : 0;
+  const startValue = direction === 'down' ? safeTo : safeFrom;
+  const endValue = direction === 'down' ? safeFrom : safeTo;
+
   const ref = useRef(null);
   const textRef = useRef(null);
   const slotRefs = useRef([]);
-  const filterRefs = useRef([]);
   const startedRef = useRef(false);
   const runningRef = useRef(false);
-  const valueRef = useRef(from);
+  const valueRef = useRef(startValue);
   const uid = useId();
 
   const inView = useInView(ref, { once: true, margin: '0px' });
-  const startValue = direction === 'down' ? to : from;
-  const endValue = direction === 'down' ? from : to;
-  const places = useMemo(() => decimals ?? getDecimalPlaces(to), [decimals, to]);
+  const places = useMemo(() => decimals ?? getDecimalPlaces(safeTo), [decimals, safeTo]);
 
   const latestRef = useRef({ onStart, onEnd });
-  latestRef.current = { onStart, onEnd };
+  useEffect(() => {
+    latestRef.current = { onStart, onEnd };
+  }, [onStart, onEnd]);
 
   const [play, setPlay] = useState(null);
 
@@ -160,9 +187,24 @@ export default function CountUp({
   }, [mode, play, startValue, endValue, compact, decimals, places, separator]);
 
   useEffect(() => {
-    if (!startWhen || !inView || startedRef.current) return;
-    startedRef.current = true;
-    setPlay({ id: 1, from: startValue, to: endValue, spin: false, wait: delay > 0 });
+    if (!startWhen || !inView) return;
+    setPlay(previous => {
+      if (!previous) {
+        startedRef.current = true;
+        return { id: 1, from: startValue, to: endValue, spin: false, wait: delay > 0 };
+      }
+      if (previous.to === endValue) {
+        return previous;
+      }
+      startedRef.current = true;
+      return {
+        id: previous.id + 1,
+        from: valueRef.current,
+        to: endValue,
+        spin: false,
+        wait: false
+      };
+    });
   }, [startWhen, inView, startValue, endValue, delay]);
 
   useIsoLayoutEffect(() => {
@@ -171,6 +213,8 @@ export default function CountUp({
     const total = Math.max(0.1, duration);
     const count = model ? model.columns.length : 0;
     const staggerTime = Math.min(STAGGER, (total * 0.5) / Math.max(1, count - 1));
+    slotRefs.current.length = model ? model.slots.length : 0;
+
     const live = {
       from: play.from,
       to: play.to,
@@ -184,24 +228,60 @@ export default function CountUp({
 
     const render = progress => {
       if (!runningRef.current) return;
+      const isComplete = progress === Infinity;
       if (model) {
+        const localDuration = total - Math.max(0, model.columns.length - 1) * staggerTime;
+        const columnProgress = new Array(model.columns.length);
+
         model.columns.forEach(column => {
           const rank = model.columns.length - 1 - column.index;
           const start = rank * staggerTime;
-          const localDuration = total - (model.columns.length - 1) * staggerTime;
-          const localProgress = clamp01((progress - start) / localDuration);
-          const eased = live.ease(localProgress);
-          const value = column.from + column.delta * eased;
+          const localProgress = isComplete ? 1 : clamp01((progress - start) / localDuration);
+          columnProgress[column.index] = localProgress;
+
+          const eased = localProgress >= 1 ? 1 : live.ease(localProgress);
+          const value = localProgress >= 1 ? column.from + column.delta : column.from + column.delta * eased;
           const slot = slotRefs.current[column.slot];
           if (slot) {
+            applySlotVisibility(slot, column.enter, column.leave, localProgress, isComplete);
             const digitChild = slot.firstElementChild;
             if (digitChild) {
-              digitChild.style.transform = `translateY(${-mod10(value) * CELL}em)`;
+              const base = Math.floor(value);
+              const frac = value - base;
+              const cells = digitChild.children;
+              for (let i = 0; i < 4; i++) {
+                const cell = cells[i];
+                const nextText = String(mod10(base - 1 + i));
+                if (cell && cell.textContent !== nextText) {
+                  cell.textContent = nextText;
+                }
+              }
+              digitChild.style.transform = `translateY(${-(1 + frac) * CELL}em)`;
             }
           }
         });
+
+        const globalProgress = isComplete ? 1 : clamp01(progress / total);
+        model.slots.forEach((slotModel, slotIndex) => {
+          if (slotModel.char === undefined) return;
+          const slot = slotRefs.current[slotIndex];
+          const progressRatio = slotModel.follow !== undefined ? columnProgress[slotModel.follow] : globalProgress;
+          const isEnter = Boolean(
+            slotModel.enter || (slotModel.follow !== undefined && model.columns[slotModel.follow]?.enter)
+          );
+          const isLeave = Boolean(
+            slotModel.leave || (slotModel.follow !== undefined && model.columns[slotModel.follow]?.leave)
+          );
+          applySlotVisibility(slot, isEnter, isLeave, progressRatio, isComplete);
+        });
+
+        const globalEased = globalProgress >= 1 ? 1 : live.ease(globalProgress);
+        valueRef.current = globalProgress >= 1 ? live.to : live.from + (live.to - live.from) * globalEased;
       } else if (textRef.current) {
-        const value = live.from + (live.to - live.from) * live.ease(clamp01(progress / total));
+        const globalProgress = isComplete ? 1 : clamp01(progress / total);
+        const eased = globalProgress >= 1 ? 1 : live.ease(globalProgress);
+        const value = globalProgress >= 1 ? live.to : live.from + (live.to - live.from) * eased;
+        valueRef.current = value;
         textRef.current.textContent = formatValue(value);
       }
     };

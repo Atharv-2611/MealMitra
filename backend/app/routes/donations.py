@@ -333,6 +333,7 @@ def create_donation(
     if db is not None and check_database_connection():
         try:
             db["donations"].insert_one(dict(doc))
+            return _sanitize_donation(doc)
         except Exception as e:
             logger.error("Failed to insert donation into MongoDB: %s", e)
             fail_fast_on_exception(e)
