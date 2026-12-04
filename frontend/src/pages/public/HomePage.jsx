@@ -18,7 +18,6 @@ import {
   Sparkles,
   TrendingUp,
   Truck,
-  Leaf,
   Building2,
   UtensilsCrossed
 } from 'lucide-react';
@@ -26,7 +25,6 @@ import {
 export const HomePage = () => {
   const { donations } = useDonations();
   const availableDonations = donations.filter((d) => d.status === 'available');
-  const latestDonation = availableDonations[0] || null;
 
   const [impactStats, setImpactStats] = useState({
     mealsSaved: 0,
@@ -120,238 +118,115 @@ export const HomePage = () => {
               </div>
             </div>
 
-            {/* Right Column: Live Donation Activity Card with Floating UI Elements (Desktop Only) */}
+            {/* Right Column: Network Readiness Card with Floating UI Elements (Desktop Only) */}
             <div className="hidden lg:flex lg:col-span-5 justify-center lg:justify-end">
               <div className="relative w-full max-w-[420px] animate-float-gentle">
-                {latestDonation ? (
-                  <>
-                    {/* Floating UI Element 1: Top Notification Card */}
-                    <div className="absolute -top-3.5 -left-2 sm:-left-4 z-20 animate-float-subtle-1">
-                      <div className="inline-flex items-center gap-2 bg-white/95 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-[#e3e8ee] shadow-stripe-2 text-xs font-medium text-[#0d253d]">
-                        <div className="w-5 h-5 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-600 flex items-center justify-center shrink-0">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        </div>
-                        <span>Surplus listing active</span>
-                      </div>
+                {/* Floating UI Element 1: Network Active */}
+                <div className="absolute -top-3.5 -left-2 sm:-left-4 z-20 animate-float-subtle-1">
+                  <div className="inline-flex items-center gap-2 bg-white/95 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-[#e3e8ee] shadow-stripe-2 text-xs font-medium text-[#0d253d]">
+                    <div className="w-5 h-5 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-600 flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
                     </div>
+                    <span>Network ready</span>
+                  </div>
+                </div>
 
-                    {/* Floating UI Element 2: Bottom Impact Indicator */}
-                    <div className="absolute -bottom-3.5 -right-2 sm:-right-4 z-20 animate-float-subtle-2">
-                      <div className="inline-flex items-center gap-2.5 bg-white/95 backdrop-blur-md px-3.5 py-2 rounded-xl border border-[#e3e8ee] shadow-stripe-2">
-                        <div className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200/70 text-emerald-700 flex items-center justify-center font-semibold text-xs tnum">
-                          {latestDonation.quantity}
+                {/* Floating UI Element 2: Completed Rescues */}
+                <div className="absolute -bottom-3.5 -right-2 sm:-right-4 z-20 animate-float-subtle-2">
+                  <div className="inline-flex items-center gap-2.5 bg-white/95 backdrop-blur-md px-3.5 py-2 rounded-xl border border-[#e3e8ee] shadow-stripe-2">
+                    <div className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200/70 text-emerald-700 flex items-center justify-center font-semibold text-xs tnum">
+                      {impactStats.completedDonations}
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-[#0d253d] tnum leading-tight">
+                        {impactStats.completedDonations} Completed Rescues
+                      </p>
+                      <p className="text-[10px] text-emerald-700 font-medium">
+                        Audited Handovers
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Network Readiness Card */}
+                <div className="relative z-10 bg-gradient-to-br from-white via-[#fdfcff] to-[#f3f0ff] border border-[#e3e8ee] rounded-2xl p-5 sm:p-6 shadow-stripe-2 hover:border-[#b9b9f9] transition-all duration-300">
+                  <div className="flex items-center justify-between gap-2 pb-3.5 border-b border-[#e3e8ee]/80">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-700 text-xs font-medium shadow-2xs">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                      <span>Network Live</span>
+                    </div>
+                    <div className="flex items-center gap-1 text-xs text-[#64748d]">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>FSSAI Compliant</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-3.5 py-4">
+                    <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl shrink-0 border border-[#e3e8ee] bg-[#eef0ff] text-[#533afd] flex items-center justify-center shadow-2xs">
+                      <Building2 className="w-7 h-7" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#533afd] uppercase tracking-wider mb-0.5">
+                        <span>Direct Urban Food Routing</span>
+                      </div>
+                      <h3 className="text-base sm:text-lg font-medium text-[#0d253d] tracking-tight">
+                        Zero Food Waste Protocol
+                      </h3>
+                      <p className="text-xs text-[#64748d] mt-0.5 font-light">
+                        Active pairing across restaurants and certified shelters
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 py-3 border-y border-[#e3e8ee]/80 text-center">
+                    <div className="bg-white/80 rounded-lg p-2 border border-[#e3e8ee]/70 shadow-2xs">
+                      <p className="text-[10px] uppercase tracking-wider text-[#64748d] font-semibold">Kitchens</p>
+                      <p className="text-xs sm:text-[13px] font-semibold text-[#0d253d] tnum mt-0.5">
+                        {impactStats.partnerKitchens}
+                      </p>
+                    </div>
+                    <div className="bg-white/80 rounded-lg p-2 border border-[#e3e8ee]/70 shadow-2xs">
+                      <p className="text-[10px] uppercase tracking-wider text-[#64748d] font-semibold">Shelters</p>
+                      <p className="text-xs sm:text-[13px] font-semibold text-[#0d253d] tnum mt-0.5">
+                        {impactStats.verifiedShelters}
+                      </p>
+                    </div>
+                    <div className="bg-white/80 rounded-lg p-2 border border-[#e3e8ee]/70 shadow-2xs">
+                      <p className="text-[10px] uppercase tracking-wider text-[#64748d] font-semibold">Meals Saved</p>
+                      <p className="text-xs sm:text-[13px] font-semibold text-emerald-700 tnum mt-0.5">
+                        {impactStats.mealsSaved}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="pt-3.5 flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between bg-white/90 border border-[#b9b9f9]/50 rounded-xl px-3.5 py-2.5 shadow-2xs">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-7 h-7 rounded-full bg-[#eef0ff] text-[#533afd] flex items-center justify-center shrink-0">
+                          <Truck className="w-3.5 h-3.5" />
                         </div>
                         <div>
-                          <p className="text-xs font-semibold text-[#0d253d] tnum leading-tight">
-                            {latestDonation.quantity} {latestDonation.unit || 'Portions'}
+                          <p className="text-xs font-medium text-[#0d253d] leading-tight">
+                            Automated Dispatch Ready
                           </p>
-                          <p className="text-[10px] text-emerald-700 font-medium">
-                            Awaiting Shelter Claim
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Main Donation Activity Card */}
-                    <div className="relative z-10 bg-gradient-to-br from-white via-[#fdfcff] to-[#f3f0ff] border border-[#e3e8ee] rounded-2xl p-5 sm:p-6 shadow-stripe-2 hover:border-[#b9b9f9] transition-all duration-300">
-                      {/* Status Indicator */}
-                      <div className="flex items-center justify-between gap-2 pb-3.5 border-b border-[#e3e8ee]/80">
-                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-700 text-xs font-medium shadow-2xs">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                          <span>Available for Pickup</span>
-                        </div>
-                        <div className="flex items-center gap-1 text-xs text-[#64748d] tnum">
-                          <Clock className="w-3.5 h-3.5 text-[#64748d]" />
-                          <span>Expires {new Date(latestDonation.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                        </div>
-                      </div>
-
-                      {/* Restaurant & Food Header */}
-                      <div className="flex items-start gap-3.5 py-4">
-                        <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl shrink-0 border border-[#e3e8ee] bg-[#eef0ff] text-[#533afd] flex items-center justify-center shadow-2xs">
-                          <UtensilsCrossed className="w-7 h-7" />
-                        </div>
-
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#533afd] uppercase tracking-wider mb-0.5">
-                            <Building2 className="w-3 h-3" />
-                            <span>Commercial Kitchen Partner</span>
-                          </div>
-                          <h3 className="text-base sm:text-lg font-medium text-[#0d253d] tracking-tight truncate">
-                            {latestDonation.foodName}
-                          </h3>
-                          <div className="flex items-center gap-1.5 text-xs text-[#64748d] mt-0.5 font-light">
-                            <MapPin className="w-3.5 h-3.5 text-[#533afd] shrink-0" />
-                            <span className="truncate">{latestDonation.pickupAddress || 'Address on file'}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Donation Details */}
-                      <div className="grid grid-cols-3 gap-2 py-3 border-y border-[#e3e8ee]/80 text-center">
-                        <div className="bg-white/80 rounded-lg p-2 border border-[#e3e8ee]/70 shadow-2xs">
-                          <p className="text-[10px] uppercase tracking-wider text-[#64748d] font-semibold">Quantity</p>
-                          <p className="text-xs sm:text-[13px] font-semibold text-[#0d253d] tnum mt-0.5 truncate">
-                            {latestDonation.quantity} {latestDonation.unit || 'Portions'}
-                          </p>
-                        </div>
-                        <div className="bg-white/80 rounded-lg p-2 border border-[#e3e8ee]/70 shadow-2xs">
-                          <p className="text-[10px] uppercase tracking-wider text-[#64748d] font-semibold">Dietary</p>
-                          <p className="text-xs sm:text-[13px] font-semibold text-emerald-700 mt-0.5 flex items-center justify-center gap-1 truncate">
-                            <Leaf className="w-3 h-3 shrink-0" /> {latestDonation.dietary || latestDonation.category || 'Standard'}
-                          </p>
-                        </div>
-                        <div className="bg-white/80 rounded-lg p-2 border border-[#e3e8ee]/70 shadow-2xs">
-                          <p className="text-[10px] uppercase tracking-wider text-[#64748d] font-semibold">Category</p>
-                          <p className="text-xs sm:text-[13px] font-semibold text-[#0d253d] mt-0.5 capitalize truncate">
-                            {latestDonation.category || 'Cooked Meals'}
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Pickup Information */}
-                      <div className="pt-3.5 flex flex-col gap-2.5">
-                        <div className="flex items-center justify-between bg-white/90 border border-[#b9b9f9]/50 rounded-xl px-3.5 py-2.5 shadow-2xs">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-7 h-7 rounded-full bg-[#eef0ff] text-[#533afd] flex items-center justify-center shrink-0">
-                              <Truck className="w-3.5 h-3.5" />
-                            </div>
-                            <div>
-                              <p className="text-xs font-medium text-[#0d253d] leading-tight">
-                                Ready for Shelter Pickup
-                              </p>
-                              <p className="text-[11px] text-[#64748d] font-light">
-                                Verified custody & dispatch verification
-                              </p>
-                            </div>
-                          </div>
-                          <span className="text-[10px] font-semibold uppercase tracking-wider bg-[#eef0ff] text-[#533afd] px-2 py-0.5 rounded-full border border-[#b9b9f9]/40">
-                            Live
-                          </span>
-                        </div>
-
-                        <div className="flex items-center justify-between text-xs text-[#64748d] pt-1 px-1">
-                          <span className="flex items-center gap-1.5 text-emerald-700 font-medium text-[11px]">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                            FSSAI Safety Certified
-                          </span>
-                          <span className="text-[11px] text-[#533afd] font-medium">
-                            Live Listing
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    {/* Floating UI Element 1: Network Active */}
-                    <div className="absolute -top-3.5 -left-2 sm:-left-4 z-20 animate-float-subtle-1">
-                      <div className="inline-flex items-center gap-2 bg-white/95 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-[#e3e8ee] shadow-stripe-2 text-xs font-medium text-[#0d253d]">
-                        <div className="w-5 h-5 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-600 flex items-center justify-center shrink-0">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        </div>
-                        <span>Network ready</span>
-                      </div>
-                    </div>
-
-                    {/* Floating UI Element 2: Completed Rescues */}
-                    <div className="absolute -bottom-3.5 -right-2 sm:-right-4 z-20 animate-float-subtle-2">
-                      <div className="inline-flex items-center gap-2.5 bg-white/95 backdrop-blur-md px-3.5 py-2 rounded-xl border border-[#e3e8ee] shadow-stripe-2">
-                        <div className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200/70 text-emerald-700 flex items-center justify-center font-semibold text-xs tnum">
-                          {impactStats.completedDonations}
-                        </div>
-                        <div>
-                          <p className="text-xs font-semibold text-[#0d253d] tnum leading-tight">
-                            {impactStats.completedDonations} Completed Rescues
-                          </p>
-                          <p className="text-[10px] text-emerald-700 font-medium">
-                            Audited Handovers
+                          <p className="text-[11px] text-[#64748d] font-light">
+                            Standing by for incoming food listings
                           </p>
                         </div>
                       </div>
                     </div>
 
-                    {/* Network Readiness Card */}
-                    <div className="relative z-10 bg-gradient-to-br from-white via-[#fdfcff] to-[#f3f0ff] border border-[#e3e8ee] rounded-2xl p-5 sm:p-6 shadow-stripe-2 hover:border-[#b9b9f9] transition-all duration-300">
-                      <div className="flex items-center justify-between gap-2 pb-3.5 border-b border-[#e3e8ee]/80">
-                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-700 text-xs font-medium shadow-2xs">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                          <span>Network Live</span>
-                        </div>
-                        <div className="flex items-center gap-1 text-xs text-[#64748d]">
-                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>FSSAI Compliant</span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-start gap-3.5 py-4">
-                        <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl shrink-0 border border-[#e3e8ee] bg-[#eef0ff] text-[#533afd] flex items-center justify-center shadow-2xs">
-                          <Building2 className="w-7 h-7" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#533afd] uppercase tracking-wider mb-0.5">
-                            <span>Direct Urban Food Routing</span>
-                          </div>
-                          <h3 className="text-base sm:text-lg font-medium text-[#0d253d] tracking-tight">
-                            Zero Food Waste Protocol
-                          </h3>
-                          <p className="text-xs text-[#64748d] mt-0.5 font-light">
-                            Active pairing across restaurants and certified shelters
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-3 gap-2 py-3 border-y border-[#e3e8ee]/80 text-center">
-                        <div className="bg-white/80 rounded-lg p-2 border border-[#e3e8ee]/70 shadow-2xs">
-                          <p className="text-[10px] uppercase tracking-wider text-[#64748d] font-semibold">Kitchens</p>
-                          <p className="text-xs sm:text-[13px] font-semibold text-[#0d253d] tnum mt-0.5">
-                            {impactStats.partnerKitchens}
-                          </p>
-                        </div>
-                        <div className="bg-white/80 rounded-lg p-2 border border-[#e3e8ee]/70 shadow-2xs">
-                          <p className="text-[10px] uppercase tracking-wider text-[#64748d] font-semibold">Shelters</p>
-                          <p className="text-xs sm:text-[13px] font-semibold text-[#0d253d] tnum mt-0.5">
-                            {impactStats.verifiedShelters}
-                          </p>
-                        </div>
-                        <div className="bg-white/80 rounded-lg p-2 border border-[#e3e8ee]/70 shadow-2xs">
-                          <p className="text-[10px] uppercase tracking-wider text-[#64748d] font-semibold">Meals Saved</p>
-                          <p className="text-xs sm:text-[13px] font-semibold text-emerald-700 tnum mt-0.5">
-                            {impactStats.mealsSaved}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="pt-3.5 flex flex-col gap-2.5">
-                        <div className="flex items-center justify-between bg-white/90 border border-[#b9b9f9]/50 rounded-xl px-3.5 py-2.5 shadow-2xs">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-7 h-7 rounded-full bg-[#eef0ff] text-[#533afd] flex items-center justify-center shrink-0">
-                              <Truck className="w-3.5 h-3.5" />
-                            </div>
-                            <div>
-                              <p className="text-xs font-medium text-[#0d253d] leading-tight">
-                                Automated Dispatch Ready
-                              </p>
-                              <p className="text-[11px] text-[#64748d] font-light">
-                                Standing by for incoming food listings
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between text-xs text-[#64748d] pt-1 px-1">
-                          <span className="flex items-center gap-1.5 text-emerald-700 font-medium text-[11px]">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                            Audited Ecosystem
-                          </span>
-                          <span className="text-[11px] text-[#533afd] font-medium">
-                            Active
-                          </span>
-                        </div>
-                      </div>
+                    <div className="flex items-center justify-between text-xs text-[#64748d] pt-1 px-1">
+                      <span className="flex items-center gap-1.5 text-emerald-700 font-medium text-[11px]">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                        Audited Ecosystem
+                      </span>
+                      <span className="text-[11px] text-[#533afd] font-medium">
+                        Active
+                      </span>
                     </div>
-                  </>
-                )}
+                  </div>
+                </div>
               </div>
             </div>
           </div>

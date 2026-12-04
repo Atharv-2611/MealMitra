@@ -315,7 +315,7 @@ try {
   });
 
   await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
-  const mealsCardHeading = page.getByText('Meals Saved').nth(1);
+  const mealsCardHeading = page.getByText('Completed verified pickups').first();
   await mealsCardHeading.scrollIntoViewIfNeeded();
   // Wait for 150ms API delay + 1.5s CountUp duration
   await page.waitForTimeout(2100);
