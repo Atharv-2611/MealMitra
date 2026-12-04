@@ -6,7 +6,6 @@ import { Button } from '../../components/common/Button';
 import { Badge, CategoryBadge } from '../../components/common/Badge';
 import SpotlightCard from '../../components/reactbits/SpotlightCard';
 import ShinyText from '../../components/reactbits/ShinyText';
-import Magnet from '../../components/reactbits/Magnet';
 import CountUp from '../../components/reactbits/CountUp';
 import {
   UtensilsCrossed,
@@ -77,13 +76,11 @@ export const RestaurantDashboard = () => {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <Magnet padding={20} magnetStrength={2}>
-              <Link to="/restaurant/donate">
-                <Button variant="primary" size="md" icon={PlusCircle} spark>
-                  Donate Food Now
-                </Button>
-              </Link>
-            </Magnet>
+            <Link to="/restaurant/donate">
+              <Button variant="primary" size="md" icon={PlusCircle} spark>
+                Donate Food Now
+              </Button>
+            </Link>
             <Link to="/restaurant/donations">
               <Button variant="secondary" size="md">
                 View All History
@@ -206,13 +203,11 @@ export const RestaurantDashboard = () => {
                 Do you have surplus meals from service? List them in seconds to feed nearby shelters.
               </p>
               <div className="pt-2">
-                <Magnet padding={20} magnetStrength={2}>
-                  <Link to="/restaurant/donate">
-                    <Button variant="primary" size="md" icon={PlusCircle}>
-                      Create Surplus Listing
-                    </Button>
-                  </Link>
-                </Magnet>
+                <Link to="/restaurant/donate">
+                  <Button variant="primary" size="md" icon={PlusCircle}>
+                    Create Surplus Listing
+                  </Button>
+                </Link>
               </div>
             </div>
           ) : (

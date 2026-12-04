@@ -7,7 +7,6 @@ import SpotlightCard from '../../components/reactbits/SpotlightCard';
 import CountUp from '../../components/reactbits/CountUp';
 import BlurText from '../../components/reactbits/BlurText';
 import ShinyText from '../../components/reactbits/ShinyText';
-import Magnet from '../../components/reactbits/Magnet';
 import { getImpactStats } from '../../services/api';
 import {
   HeartHandshake,
@@ -90,22 +89,18 @@ export const HomePage = () => {
                 MealMitra connects commercial kitchens, caterers, and restaurants with certified shelters and NGOs in real-time. Safe, compliant, and dignified food redistribution in minutes.
               </p>
 
-              {/* Primary & Secondary Pill CTAs with React Bits Magnet */}
+              {/* Primary & Secondary Pill CTAs */}
               <div className="flex flex-wrap items-center gap-3 sm:gap-4 mb-8">
-                <Magnet padding={40} magnetStrength={3}>
-                  <Link to="/register">
-                    <Button variant="primary" size="lg" icon={ArrowRight} spark>
-                      Join the Network
-                    </Button>
-                  </Link>
-                </Magnet>
-                <Magnet padding={40} magnetStrength={3}>
-                  <Link to="/login">
-                    <Button variant="secondary" size="lg">
-                      Explore Live Food Feed
-                    </Button>
-                  </Link>
-                </Magnet>
+                <Link to="/register">
+                  <Button variant="primary" size="lg" icon={ArrowRight} spark>
+                    Join the Network
+                  </Button>
+                </Link>
+                <Link to="/login">
+                  <Button variant="secondary" size="lg">
+                    Explore Live Food Feed
+                  </Button>
+                </Link>
               </div>
 
               {/* Key Trust Indicators */}
@@ -509,13 +504,11 @@ export const HomePage = () => {
                   </div>
 
                   <div className="mt-6 pt-2">
-                    <Magnet padding={30} magnetStrength={3} wrapperClassName="w-full">
-                      <Link to="/login" className="block w-full">
-                        <Button variant="primary" size="sm" className="w-full">
-                          Claim as Verified NGO
-                        </Button>
-                      </Link>
-                    </Magnet>
+                    <Link to="/login" className="block w-full">
+                      <Button variant="primary" size="sm" className="w-full">
+                        Claim as Verified NGO
+                      </Button>
+                    </Link>
                   </div>
                 </SpotlightCard>
               ))}
@@ -668,13 +661,11 @@ export const HomePage = () => {
                 </div>
 
                 <div className="pt-2">
-                  <Magnet padding={35} magnetStrength={3}>
-                    <Link to="/register">
-                      <Button variant="primary" size="md">
-                        Get Your Organization Verified
-                      </Button>
-                    </Link>
-                  </Magnet>
+                  <Link to="/register">
+                    <Button variant="primary" size="md">
+                      Get Your Organization Verified
+                    </Button>
+                  </Link>
                 </div>
               </SpotlightCard>
             </div>
@@ -780,13 +771,11 @@ export const HomePage = () => {
               </p>
             </div>
             <div className="flex items-center gap-3 shrink-0">
-              <Magnet padding={30} magnetStrength={3}>
-                <Link to="/register">
-                  <Button variant="primary" size="md" icon={ArrowRight} spark>
-                    Get Started Now
-                  </Button>
-                </Link>
-              </Magnet>
+              <Link to="/register">
+                <Button variant="primary" size="md" icon={ArrowRight} spark>
+                  Get Started Now
+                </Button>
+              </Link>
             </div>
           </div>
         </div>
